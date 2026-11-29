@@ -83,7 +83,12 @@ impl MetadataStore for FileMetadataStore {
         }
         // Upgrade compatibility: the old manifest cache had no URL envelope.
         if url == crate::metadata::MANIFEST {
-            return Self::read_file(&self.root.join("versions.json"), MAX_METADATA);
+            if let Some(legacy) = Self::read_file(&self.root.join("versions.json"), MAX_METADATA)? {
+                return Ok(Some(legacy));
+            }
+            if let Some(parent) = self.root.parent() {
+                return Self::read_file(&parent.join("versions.json"), MAX_METADATA);
+            }
         }
         Ok(None)
     }
@@ -236,7 +241,7 @@ impl Backend {
         url: &str,
         parse: impl Fn(&[u8]) -> Result<T>,
     ) -> Result<T> {
-        let store = FileMetadataStore::new(Path::new(".tui-mc/cache"));
+        let store = FileMetadataStore::new(&crate::paths::metadata_cache_dir());
         let result = MetadataCache::new(self, &store, &self.control).load(url, parse)?;
         if let Some(warning) = result.warning {
             self.log(warning);

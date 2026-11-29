@@ -98,6 +98,116 @@ mod quick_play_tests {
         assert!(require_world(&temp.path, "../escape").is_err());
     }
 }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorldSummary {
+    pub name: String,
+    pub last_modified: Option<u64>,
+    pub size_bytes: u64,
+    pub datapacks: usize,
+}
+
+pub fn list_summaries(config: &Config, id: &str) -> Result<Vec<WorldSummary>> {
+    let saves = config.effective(id)?.instance_path(id)?.join("saves");
+    let names = list(config, id)?;
+    let mut out = Vec::with_capacity(names.len());
+    for name in names {
+        let dir = saves.join(&name);
+        let last_modified = fs::metadata(dir.join("level.dat"))
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs());
+        let datapacks = fs::read_dir(dir.join("datapacks"))
+            .map(|rd| rd.filter_map(Result::ok).count())
+            .unwrap_or(0);
+        let size_bytes = bounded_dir_size(&dir, 4000);
+        out.push(WorldSummary {
+            name,
+            last_modified,
+            size_bytes,
+            datapacks,
+        });
+    }
+    Ok(out)
+}
+
+fn bounded_dir_size(root: &Path, max_files: usize) -> u64 {
+    let mut stack = vec![root.to_path_buf()];
+    let mut total = 0u64;
+    let mut seen = 0usize;
+    while let Some(dir) = stack.pop() {
+        let Ok(rd) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in rd.flatten() {
+            if seen >= max_files {
+                return total;
+            }
+            let path = entry.path();
+            if reject_link(&path).is_err() {
+                continue;
+            }
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            if meta.is_dir() {
+                stack.push(path);
+            } else if meta.is_file() {
+                total = total.saturating_add(meta.len());
+                seen += 1;
+            }
+        }
+    }
+    total
+}
+
+pub fn format_epoch_short(secs: u64) -> String {
+    if secs == 0 {
+        return "-".into();
+    }
+    let days = (secs / 86_400) as i64;
+    let rem = secs % 86_400;
+    let hour = rem / 3_600;
+    let min = (rem % 3_600) / 60;
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + if m <= 2 { 1 } else { 0 };
+    format!("{year:04}-{m:02}-{d:02} {hour:02}:{min:02}")
+}
+
+pub fn format_bytes(bytes: u64) -> String {
+    const KB: u64 = 1024;
+    const MB: u64 = 1024 * KB;
+    const GB: u64 = 1024 * MB;
+    if bytes >= GB {
+        format!("{:.1} GB", bytes as f64 / GB as f64)
+    } else if bytes >= MB {
+        format!("{:.1} MB", bytes as f64 / MB as f64)
+    } else if bytes >= KB {
+        format!("{:.0} KB", bytes as f64 / KB as f64)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+pub fn format_duration_hm(secs: u64) -> String {
+    if secs < 60 {
+        return format!("{secs}s");
+    }
+    let mins = secs / 60;
+    if mins < 60 {
+        return format!("{mins}m");
+    }
+    format!("{}h {}m", mins / 60, mins % 60)
+}
+
 pub fn list(config: &Config, id: &str) -> Result<Vec<String>> {
     let saves = config.effective(id)?.instance_path(id)?.join("saves");
     match fs::symlink_metadata(&saves) {

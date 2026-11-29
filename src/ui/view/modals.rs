@@ -1,0 +1,721 @@
+use super::{instance_display, progress_detail, progress_ratio};
+use crate::{
+    localization::tr,
+    ui::{
+        editor::{EditKind, Editor},
+        state::{ConfirmModal, HitTarget, ModalAction, SETTINGS},
+        theme::{
+            bold, centered_rect, clip_str, display_width, fg, key_chips, pad_right, render_modal,
+            row_highlight, ACCENT, CANVAS_BG, DANGER, DIM, INFO, MUTED, PANEL_BG, SUBTEXT, TEXT,
+            WARN,
+        },
+        App,
+    },
+};
+use ratatui::{
+    layout::{Constraint, Layout, Rect},
+    style::Style,
+    text::{Line, Span},
+    widgets::{Block, BorderType, Borders, Gauge, List, ListItem, ListState, Paragraph, Wrap},
+    Frame,
+};
+
+fn modal_footer(items: &[(&str, &str)]) -> Line<'static> {
+    let mut spans = key_chips(items);
+    spans.push(Span::raw(" "));
+    Line::from(spans)
+}
+
+fn register_modal_footer_hits(
+    app: &App,
+    area: Rect,
+    size: (u16, u16),
+    buttons: &[(&str, &str, ModalAction)],
+) {
+    let modal = centered_rect(area, size.0, size.1);
+    if modal.height < 2 || modal.width < 4 {
+        return;
+    }
+    let y = modal.y + modal.height - 1;
+    let mut total_w = 1usize;
+    for (i, (k, l, _)) in buttons.iter().enumerate() {
+        if i > 0 {
+            total_w += 2;
+        }
+        total_w += display_width(k) + 3 + display_width(l);
+    }
+    let mut x = modal.x + modal.width.saturating_sub(total_w as u16 + 1);
+    for (i, (k, l, action)) in buttons.iter().enumerate() {
+        if i > 0 {
+            x = x.saturating_add(2);
+        }
+        let w = (display_width(k) + 3 + display_width(l)) as u16;
+        app.hits
+            .borrow_mut()
+            .push((Rect::new(x, y, w, 1), HitTarget::ModalBtn(*action)));
+        x = x.saturating_add(w);
+    }
+}
+
+pub(super) fn draw_modals(f: &mut Frame, app: &App, area: Rect) {
+    if let Some(browser) = &app.modpack_browser {
+        let mc_tag = browser
+            .mc_version
+            .as_deref()
+            .map(|v| format!(" · MC {v}"))
+            .unwrap_or_default();
+        let inner = render_modal(
+            f,
+            area,
+            (86, 22),
+            format!(
+                "{}{} ({}/{})",
+                tr("Modrinth 整合包"),
+                mc_tag,
+                browser.result.offset.saturating_add(1),
+                browser.result.total_hits
+            ),
+            INFO,
+            Some(modal_footer(&[
+                ("Enter", tr("安装")),
+                ("M", tr("切换版本")),
+                ("B", tr("搜索")),
+                ("Esc", tr("关闭")),
+            ])),
+        );
+        let w = inner.width.saturating_sub(3) as usize;
+        let items: Vec<ListItem> = browser
+            .result
+            .hits
+            .iter()
+            .map(|hit| {
+                ListItem::new(vec![
+                    Line::from(vec![
+                        Span::styled(clip_str(&hit.title, w.saturating_sub(20)), bold(TEXT)),
+                        Span::styled(format!("  ({}) · ↓{}", hit.slug, hit.downloads), fg(DIM)),
+                    ]),
+                    Line::styled(
+                        format!("  {}", clip_str(&hit.description, w.saturating_sub(2))),
+                        fg(MUTED),
+                    ),
+                ])
+            })
+            .collect();
+        let count = items.len();
+        let mut state = ListState::default().with_selected(Some(browser.selected));
+        f.render_stateful_widget(
+            List::new(items)
+                .highlight_style(row_highlight(true))
+                .highlight_symbol("▸ "),
+            inner,
+            &mut state,
+        );
+        app.hits.borrow_mut().push((
+            inner,
+            HitTarget::ModalItem {
+                offset: state.offset(),
+                count,
+            },
+        ));
+        register_modal_footer_hits(
+            app,
+            area,
+            (86, 22),
+            &[("Esc", tr("关闭"), ModalAction::CloseModal)],
+        );
+    }
+
+    if let Some(picker) = &app.loader_picker {
+        let inner = render_modal(
+            f,
+            area,
+            (76, 22),
+            format!("{} · Minecraft {}", picker.kind.name(), picker.game),
+            INFO,
+            Some(modal_footer(&[
+                ("↑↓", tr("选择")),
+                ("Enter", tr("安装")),
+                ("Esc", tr("取消")),
+            ])),
+        );
+        let mut items = vec![ListItem::new(Line::styled(
+            format!("★ {}", tr("自动选择推荐 / 稳定版本")),
+            bold(ACCENT),
+        ))];
+        items.extend(picker.versions.iter().map(|entry| {
+            let mut spans = vec![Span::styled(entry.version.clone(), fg(TEXT))];
+            if !entry.stable {
+                spans.push(Span::styled(tr("  [预览]"), fg(WARN)));
+            }
+            ListItem::new(Line::from(spans))
+        }));
+        let count = items.len();
+        let mut state = ListState::default().with_selected(Some(picker.selected));
+        f.render_stateful_widget(
+            List::new(items)
+                .highlight_style(row_highlight(true))
+                .highlight_symbol("▸ "),
+            inner,
+            &mut state,
+        );
+        app.hits.borrow_mut().push((
+            inner,
+            HitTarget::ModalItem {
+                offset: state.offset(),
+                count,
+            },
+        ));
+        register_modal_footer_hits(
+            app,
+            area,
+            (76, 22),
+            &[("Esc", tr("取消"), ModalAction::CloseModal)],
+        );
+    }
+
+    if let Some(picker) = &app.java_picker {
+        let inner = render_modal(
+            f,
+            area,
+            (78, 18),
+            tr("选择 Java 运行时"),
+            INFO,
+            Some(modal_footer(&[
+                ("↑↓", tr("选择")),
+                ("Enter", tr("应用")),
+                ("Esc", tr("取消")),
+            ])),
+        );
+        let mut items = vec![ListItem::new(Line::styled(
+            format!("★ auto ({})", tr("自动匹配建议版本")),
+            bold(ACCENT),
+        ))];
+        items.extend(picker.runtimes.iter().map(|rt| {
+            ListItem::new(Line::from(vec![
+                Span::styled(format!("Java {:<3} ", rt.major()), bold(INFO)),
+                Span::styled(
+                    format!("{} · {}", rt.architecture.rule_name(), rt.path.display()),
+                    fg(TEXT),
+                ),
+            ]))
+        }));
+        let count = items.len();
+        let mut state = ListState::default().with_selected(Some(picker.selected));
+        f.render_stateful_widget(
+            List::new(items)
+                .highlight_style(row_highlight(true))
+                .highlight_symbol("▸ "),
+            inner,
+            &mut state,
+        );
+        app.hits.borrow_mut().push((
+            inner,
+            HitTarget::ModalItem {
+                offset: state.offset(),
+                count,
+            },
+        ));
+        register_modal_footer_hits(
+            app,
+            area,
+            (76, 22),
+            &[("Esc", tr("取消"), ModalAction::CloseModal)],
+        );
+    }
+
+    if let Some(dc) = &app.device_code {
+        if app.task.is_some() {
+            let inner = render_modal(
+                f,
+                area,
+                (72, 11),
+                tr("微软设备码登录"),
+                INFO,
+                Some(modal_footer(&[
+                    ("Esc", tr("后台运行")),
+                    ("L", tr("打开日志")),
+                    ("C", tr("取消")),
+                ])),
+            );
+            f.render_widget(
+                Paragraph::new(vec![
+                    Line::styled(
+                        tr("请在任意设备浏览器中打开以下地址并输入一次性代码："),
+                        fg(SUBTEXT),
+                    ),
+                    Line::raw(""),
+                    Line::from(vec![
+                        Span::styled(format!("  {}  ", tr("地址")), fg(MUTED)),
+                        Span::styled(dc.verification_uri.clone(), bold(INFO)),
+                    ]),
+                    Line::from(vec![
+                        Span::styled(format!("  {}  ", tr("代码")), fg(MUTED)),
+                        Span::styled(format!(" {} ", dc.user_code), bold(ACCENT).bg(CANVAS_BG)),
+                        Span::styled(format!("  ({} min)", dc.expires_in / 60), fg(MUTED)),
+                    ]),
+                    Line::raw(""),
+                    Line::styled(tr("正在等待微软授权确认…"), fg(WARN)),
+                ])
+                .wrap(Wrap { trim: false }),
+                inner,
+            );
+        }
+    }
+
+    if app.task_popup && app.task.is_some() && app.device_code.is_none() {
+        let (state_title, accent) = if app.control.cancelled() {
+            (tr("正在取消 · 等待当前操作结束"), WARN)
+        } else if app.paused {
+            (tr("任务已暂停"), WARN)
+        } else {
+            (tr("后台任务进行中"), INFO)
+        };
+        let controls: Vec<(&str, &str)> = if app.control.cancelled() {
+            vec![("Esc", tr("后台")), ("L", tr("日志"))]
+        } else if app.pause_allowed {
+            vec![
+                ("P", tr("暂停/继续")),
+                ("C", tr("取消")),
+                ("Esc", tr("后台运行")),
+                ("L", tr("日志")),
+            ]
+        } else {
+            vec![
+                ("C", tr("取消")),
+                ("Esc", tr("后台运行")),
+                ("L", tr("日志")),
+            ]
+        };
+        let inner = render_modal(
+            f,
+            area,
+            (74, 13),
+            state_title,
+            accent,
+            Some(modal_footer(&controls)),
+        );
+        let btn_actions: Vec<(&str, &str, ModalAction)> = if app.control.cancelled() {
+            vec![
+                ("Esc", tr("后台"), ModalAction::TaskBackground),
+                ("L", tr("日志"), ModalAction::TaskLogs),
+            ]
+        } else if app.pause_allowed {
+            vec![
+                ("P", tr("暂停/继续"), ModalAction::TaskPause),
+                ("C", tr("取消"), ModalAction::TaskCancel),
+                ("Esc", tr("后台运行"), ModalAction::TaskBackground),
+                ("L", tr("日志"), ModalAction::TaskLogs),
+            ]
+        } else {
+            vec![
+                ("C", tr("取消"), ModalAction::TaskCancel),
+                ("Esc", tr("后台运行"), ModalAction::TaskBackground),
+                ("L", tr("日志"), ModalAction::TaskLogs),
+            ]
+        };
+        register_modal_footer_hits(app, area, (74, 13), &btn_actions);
+        let [stage_r, gauge_r, detail_r, log_r] = Layout::vertical([
+            Constraint::Length(2),
+            Constraint::Length(1),
+            Constraint::Length(2),
+            Constraint::Min(1),
+        ])
+        .areas(inner);
+
+        f.render_widget(
+            Paragraph::new(Line::styled(app.progress.0.clone(), bold(TEXT))),
+            stage_r,
+        );
+        let (ratio, known) = progress_ratio(app);
+        f.render_widget(
+            Gauge::default()
+                .ratio(ratio)
+                .gauge_style(Style::default().fg(ACCENT).bg(PANEL_BG))
+                .label(Span::styled(
+                    if known {
+                        format!("{:.0}%", ratio * 100.0)
+                    } else {
+                        tr("处理中 · 等待进度").into()
+                    },
+                    bold(TEXT),
+                )),
+            gauge_r,
+        );
+        f.render_widget(
+            Paragraph::new(Line::styled(
+                format!("\n{}", progress_detail(app)),
+                fg(SUBTEXT),
+            )),
+            detail_r,
+        );
+        let latest = app.logs.back().map(String::as_str).unwrap_or("");
+        f.render_widget(
+            Paragraph::new(Line::styled(latest.to_owned(), fg(MUTED))).wrap(Wrap { trim: false }),
+            log_r,
+        );
+    }
+
+    if let Some((title, message)) = &app.task_result {
+        let color = if title == tr("任务失败") {
+            DANGER
+        } else if title == tr("任务已取消") {
+            WARN
+        } else {
+            ACCENT
+        };
+        let inner = render_modal(
+            f,
+            area,
+            (78, 16),
+            title.as_str(),
+            color,
+            Some(modal_footer(&[
+                ("↑↓", tr("滚动")),
+                ("Enter/Esc", tr("关闭")),
+                ("L", tr("打开日志")),
+            ])),
+        );
+        let paragraph = Paragraph::new(message.as_str())
+            .style(fg(TEXT))
+            .wrap(Wrap { trim: false });
+        let max_scroll = paragraph
+            .line_count(inner.width)
+            .saturating_sub(inner.height as usize)
+            .min(u16::MAX as usize) as u16;
+        app.result_max_scroll.set(max_scroll);
+        f.render_widget(
+            paragraph.scroll((app.result_scroll.min(max_scroll), 0)),
+            inner,
+        );
+        app.hits
+            .borrow_mut()
+            .push((inner, HitTarget::ModalBtn(ModalAction::ResultClose)));
+        register_modal_footer_hits(
+            app,
+            area,
+            (78, 16),
+            &[
+                ("Enter/Esc", tr("关闭"), ModalAction::ResultClose),
+                ("L", tr("打开日志"), ModalAction::ResultLogs),
+            ],
+        );
+    }
+
+    if let Some(editor) = &app.editor {
+        draw_editor_modal(f, app, area, editor);
+    }
+
+    if let Some(confirm) = &app.confirm {
+        let (title, body, accent) = match confirm {
+            ConfirmModal::StopGame => (
+                tr("终止游戏确认").to_owned(),
+                tr("强制结束运行中的游戏进程可能导致未保存的世界进度丢失。\n按 Y 确认立即终止，按 N 或 Esc 返回。").to_owned(),
+                WARN,
+            ),
+            ConfirmModal::RemoveInstance(id) => (
+                tr("移入实例回收站").to_owned(),
+                tformat!(
+                    "将实例「{id}」移入回收站？实例配置、Mod 与存档均会保留，可在「全局设置 › 实例回收站」随时恢复。",
+                    id = instance_display(app, id)
+                ),
+                DANGER,
+            ),
+            ConfirmModal::RemoveAccount { name, .. } => (
+                tr("移除账户确认").to_owned(),
+                tformat!(
+                    "移除账户「{name}」并清除本机关联令牌？微软正版账户下次使用需重新授权登录。",
+                    name = name
+                ),
+                DANGER,
+            ),
+            ConfirmModal::PurgeTrash { label, .. } => (
+                tr("彻底删除回收站实例").to_owned(),
+                tformat!(
+                    "永久删除回收站中的实例「{label}」？此操作不可撤销，所有存档与配置将被删除。",
+                    label = label
+                ),
+                DANGER,
+            ),
+        };
+        let inner = render_modal(
+            f,
+            area,
+            (66, 8),
+            title,
+            accent,
+            Some(modal_footer(&[("Y", tr("确认")), ("N/Esc", tr("取消"))])),
+        );
+        f.render_widget(Paragraph::new(body).wrap(Wrap { trim: false }), inner);
+        register_modal_footer_hits(
+            app,
+            area,
+            (66, 8),
+            &[
+                ("Y", tr("确认"), ModalAction::ConfirmYes),
+                ("N/Esc", tr("取消"), ModalAction::ConfirmNo),
+            ],
+        );
+    }
+
+    if let Some(selected) = app.language_picker {
+        let inner = render_modal(
+            f,
+            area,
+            (68, 17),
+            "Language / 界面语言",
+            INFO,
+            Some(Line::styled(" ↑↓ · Enter Select · Esc Back ", fg(MUTED))),
+        );
+        let items: Vec<ListItem> = std::iter::once(ListItem::new(Line::styled(
+            "System / 跟随系统  [auto]",
+            bold(ACCENT),
+        )))
+        .chain(crate::localization::UiLanguage::ALL.iter().map(|lang| {
+            let (done, total) = lang.coverage();
+            ListItem::new(Line::from(vec![
+                Span::styled(pad_right(lang.name(), 28), fg(TEXT)),
+                Span::styled(format!("[{}]  ", lang.game_code()), fg(INFO)),
+                Span::styled(format!("{done}/{total}"), fg(MUTED)),
+            ]))
+        }))
+        .collect();
+        let count = items.len();
+        let mut state = ListState::default().with_selected(Some(selected));
+        f.render_stateful_widget(
+            List::new(items)
+                .highlight_style(row_highlight(true))
+                .highlight_symbol("▸ "),
+            inner,
+            &mut state,
+        );
+        app.hits.borrow_mut().push((
+            inner,
+            HitTarget::ModalItem {
+                offset: state.offset(),
+                count,
+            },
+        ));
+        register_modal_footer_hits(
+            app,
+            area,
+            (76, 22),
+            &[("Esc", tr("取消"), ModalAction::CloseModal)],
+        );
+    }
+
+    if app.help {
+        let inner = render_modal(
+            f,
+            area,
+            (82, 22),
+            tr("键盘与鼠标操作指南"),
+            INFO,
+            Some(modal_footer(&[("↑↓", tr("滚动")), ("F1/Esc", tr("关闭"))])),
+        );
+        let help_lines = vec![
+            Line::styled(tr("── 全局导航与鼠标支持 ──"), bold(ACCENT)),
+            Line::styled(tr("  1 – 5 / Tab / [ ]   直接切换五个顶部主工作区"), fg(TEXT)),
+            Line::styled(
+                tr("  鼠标左键 / 滚轮     点击顶部标签、子标签、列表项与启动按钮，滚轮上下翻动"),
+                fg(TEXT),
+            ),
+            Line::styled(
+                tr("  R / V               刷新当前页面数据 / 自动扫描检测并选择 Java"),
+                fg(TEXT),
+            ),
+            Line::styled(
+                tr("  F6 / P / C          打开任务进度浮窗 / 暂停或继续下载 / 取消任务"),
+                fg(TEXT),
+            ),
+            Line::raw(""),
+            Line::styled(tr("── [1] 启动与实例工作台 ──"), bold(ACCENT)),
+            Line::styled(tr("  Space               使用当前账户立即启动所选游戏实例"), fg(TEXT)),
+            Line::styled(
+                tr("  Enter / →           进入右侧实例工作台（概览 / 独立设置 / Mod / 存档 / 组件）"),
+                fg(TEXT),
+            ),
+            Line::styled(
+                tr("  ← →（工作台内）     在五个实例工作台子页面之间平滑切换，Esc 返回实例列表"),
+                fg(TEXT),
+            ),
+            Line::styled(
+                tr("  Del / D（独立设置） 重置单项覆盖 / 重置全部实例覆盖为全局默认"),
+                fg(TEXT),
+            ),
+            Line::styled(
+                tr("  Mod 页快捷键        / 筛选 · A 导入 · B 搜索 · Z 备份列表 · C 依赖检查"),
+                fg(TEXT),
+            ),
+            Line::styled(
+                tr("  存档页快捷键        Space/P 快速进入世界 · Enter 备份 · I 导入 · Q 设为默认"),
+                fg(TEXT),
+            ),
+            Line::raw(""),
+            Line::styled(tr("── [2] 下载中心 · [3] 账户 · [4] 全局设置 ──"), bold(ACCENT)),
+            Line::styled(
+                tr("  下载中心            R 获取版本目录 · S 切换快照 · → 选择原版/Fabric/Forge/NeoForge"),
+                fg(TEXT),
+            ),
+            Line::styled(
+                tr("  账户管理            Enter 切换 · A 浏览器登录 · M 设备码登录 · F5 刷新 · N 离线"),
+                fg(TEXT),
+            ),
+            Line::styled(
+                tr("  输入框快捷键        ←→ 移动光标 · Home/End · Ctrl+W 删词 · Ctrl+U 清空"),
+                fg(TEXT),
+            ),
+        ];
+        f.render_widget(
+            Paragraph::new(help_lines)
+                .scroll((app.help_scroll, 0))
+                .wrap(Wrap { trim: false }),
+            inner,
+        );
+        register_modal_footer_hits(
+            app,
+            area,
+            (82, 22),
+            &[("F1/Esc", tr("关闭"), ModalAction::CloseModal)],
+        );
+    }
+}
+
+fn draw_editor_modal(f: &mut Frame, app: &App, area: Rect, editor: &Editor) {
+    let (heading, subtitle): (String, String) = match editor.kind {
+        EditKind::InstanceSearch => (
+            tr("搜索本地实例").into(),
+            tr("按名称或版本 ID 实时过滤 · Ctrl+U 清空").into(),
+        ),
+        EditKind::RemoteSearch => (
+            tr("搜索官方版本").into(),
+            tr("输入版本号（如 1.21 或 1.20.1）· Ctrl+U 清空").into(),
+        ),
+        EditKind::ModLocalFilter => (
+            tr("筛选本地 Mod").into(),
+            tr("按文件名实时过滤当前实例 Mod · Ctrl+U 清空").into(),
+        ),
+        EditKind::GlobalSetting(idx) => (tr("编辑全局设置").into(), tr(SETTINGS[idx]).into()),
+        EditKind::InstanceSetting(idx) => (tr("编辑实例独立设置").into(), tr(SETTINGS[idx]).into()),
+        EditKind::ImportMod => (
+            tr("导入本地 Mod").into(),
+            tr("输入本地 .jar 文件完整路径").into(),
+        ),
+        EditKind::OfflineAccount => (
+            tr("新建离线账户").into(),
+            tr("输入角色名，或「角色名:UUID」沿用旧存档身份").into(),
+        ),
+        EditKind::ImportPackPath => (
+            tr("导入整合包 (1/2)").into(),
+            tr("输入 Modrinth .mrpack 或 CurseForge .zip 路径").into(),
+        ),
+        EditKind::ImportPackId => {
+            let sub = if let Some((_, s)) = &app.pending_pack_path {
+                tformat!(
+                    "{} ({} · MC {} · {} 个文件) · 输入新实例 ID",
+                    s.name,
+                    s.format,
+                    s.minecraft,
+                    s.files
+                )
+            } else {
+                tr("输入新实例 ID").into()
+            };
+            (tr("导入整合包 (2/2)").into(), sub)
+        }
+        EditKind::NameInstance => (
+            tr("修改实例显示名称").into(),
+            tr("仅改变界面显示名，底层版本 ID 保持不变").into(),
+        ),
+        EditKind::CloneInstance => (
+            tr("复制为新实例").into(),
+            tr("输入新实例目录 ID（完整复制配置、Mod 与存档）").into(),
+        ),
+        EditKind::ExportPack => (
+            tr("导出 Modrinth 整合包").into(),
+            tr("输入输出 .mrpack 文件路径（不含存档与凭证）").into(),
+        ),
+        EditKind::CurseKey => (
+            tr("配置 CurseForge API 密钥").into(),
+            tr("密钥将加密存入系统安全凭据存储").into(),
+        ),
+        EditKind::ModQuery => (
+            tr("搜索 Modrinth 在线模组").into(),
+            tr("自动按当前实例游戏版本与加载器过滤兼容模组").into(),
+        ),
+        EditKind::BackupWorld => (
+            tr("备份存档世界").into(),
+            tr("输入输出 .zip 备份文件路径（不覆盖已有文件）").into(),
+        ),
+        EditKind::ImportWorldZip => (
+            tr("导入存档世界 (1/2)").into(),
+            tr("输入世界备份 .zip 路径，下一步命名新目录").into(),
+        ),
+        EditKind::ImportWorldName => (
+            tr("导入存档世界 (2/2)").into(),
+            tr("输入新存档目录名称（不会覆盖已有世界）").into(),
+        ),
+        EditKind::LocalOptiFineJar => (
+            tr("从本地 JAR 安装 OptiFine").into(),
+            tr("输入本地 OptiFine 安装包 .jar 路径").into(),
+        ),
+        EditKind::ImportContentPack => (
+            tformat!("导入{}", tr(app.pack_kind.label())),
+            tr("输入本地 .zip 压缩包完整路径").into(),
+        ),
+        EditKind::ContentPackQuery => (
+            tformat!("搜索 Modrinth {}", tr(app.pack_kind.label())),
+            tr("自动按当前实例 Minecraft 版本过滤兼容项目").into(),
+        ),
+        EditKind::ModpackQuery => (
+            tr("搜索 Modrinth 在线整合包").into(),
+            tr("输入关键词搜索热门整合包（留空浏览热门）").into(),
+        ),
+        EditKind::InstallOnlinePackId => (
+            tr("一键安装在线整合包").into(),
+            tr("输入新实例 ID（留空使用默认名称）").into(),
+        ),
+        EditKind::LogFilter => (
+            tr("筛选任务日志").into(),
+            tr("输入关键词实时过滤日志行 · Ctrl+U 清空").into(),
+        ),
+        EditKind::ExportLogs => (tr("导出任务日志").into(), tr("输入输出文本文件路径").into()),
+    };
+
+    let inner = render_modal(
+        f,
+        area,
+        (82, 9),
+        heading,
+        ACCENT,
+        Some(modal_footer(&[
+            ("Enter", tr("确认")),
+            ("Esc", tr("取消")),
+            ("Ctrl+W", tr("删词")),
+            ("Ctrl+U", tr("清空")),
+        ])),
+    );
+    let [desc_r, box_r] =
+        Layout::vertical([Constraint::Length(1), Constraint::Length(3)]).areas(inner);
+    f.render_widget(Paragraph::new(Line::styled(subtitle, fg(SUBTEXT))), desc_r);
+
+    let mask = matches!(editor.kind, EditKind::CurseKey);
+    let field_block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(fg(ACCENT))
+        .style(Style::default().bg(CANVAS_BG));
+    let field_in = field_block.inner(box_r);
+    let (visible, cursor_col) = editor.visible_window(field_in.width.saturating_sub(3), mask);
+
+    f.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled(" ▸ ", bold(ACCENT)),
+            Span::styled(visible, fg(TEXT)),
+        ]))
+        .block(field_block),
+        box_r,
+    );
+    if field_in.height > 0 {
+        f.set_cursor_position((field_in.x + 3 + cursor_col, field_in.y));
+    }
+}

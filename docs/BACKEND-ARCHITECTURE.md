@@ -7,6 +7,10 @@
 | 对象 | 负责的行为 | 不承担的工作 |
 | --- | --- | --- |
 | `Backend` | 接收启动 / 安装请求、协调服务、发送现有事件 | 不再实现 Java 安装失败后的选择策略 |
+| `InstanceSummaryService` | 基于版本继承链元数据识别加载器类型（Vanilla / Fabric / Quilt / Forge / NeoForge / OptiFine / Forge+OF） | 不修改实例文件、不执行安装 |
+| `ModMetadataService` | 从 JAR 内 `fabric.mod.json` / `quilt.mod.json` / `mods.toml` / `mcmod.info` 解析 Mod 元数据 | 不执行代码或校验依赖兼容性 |
+| `ContentPackService` | 管理实例 `resourcepacks` / `shaderpacks` 的本地列表、导入、启停、可逆备份与 Modrinth 在线安装 | 不修改 `options.txt` 游戏选项 |
+| `paths` | 集中解析 `.tui-mc` 数据目录、元数据缓存目录与缓存清理 | 不负责元数据格式解析或网络请求 |
 | `InstanceConfigResolver` | 合并全局、随实例保存和本地覆盖设置，保留强制隔离；传播配置读取错误 | 不创建游戏目录、不隐式覆盖损坏文件 |
 | `InstanceConfigSource` / `FileInstanceConfigSource` | 可替换的实例设置与隔离标记读取；区分文件缺失与读取 / 格式失败 | 不将解析失败当作没有设置 |
 | `ProcessMonitor` | 游戏与安装器共用退出、取消和输出跟随策略；日志读取失败降级为警告 | 不启动命令、不决定游戏异常诊断 |
@@ -104,7 +108,7 @@ GameJavaResolver 管理来源优先级和回退，ClientVersionSource 为可替�
 
 ## 公开元数据缓存
 
-MetadataCache 协调候选来源、同一解析器的实时 / 缓存校验、非致命缓存写入失败和取消。MetadataSource 提供候选地址和有大小上限的 HTTP 字节读取；MetadataStore 提供读取 / 保存，可用内存提供者验证策略。FileMetadataStore 使用 URL 的 SHA-1 文件名及包含 URL 的格式头、原子写入和有界读取，并兼容旧 versions.json。Backend.cached_metadata 只作为显式公开元数据入口，认证客户端和 get_json 的其他用途保持独立。各业务模块在提交缓存前检查其目录 / 请求父版本 / Maven 坐标 / 校验格式，不把“HTTP 成功”当作“可使用元数据”。当前没有 TTL / 条件请求 / 缓存清理；网络调用期间的取消仍受阻塞 IO 超时限制。
+MetadataCache 协调候选来源、同一解析器的实时 / 缓存校验、非致命缓存写入失败和取消。MetadataSource 提供候选地址和有大小上限的 HTTP 字节读取；MetadataStore 提供读取 / 保存，可用内存提供者验证策略。FileMetadataStore 使用 URL 的 SHA-1 文件名及包含 URL 的格式头、原子写入和有界读取，并兼容旧 versions.json。Backend.cached_metadata 只作为显式公开元数据入口，认证客户端和 get_json 的其他用途保持独立。各业务模块在提交缓存前检查其目录 / 请求父版本 / Maven 坐标 / 校验格式，不把“HTTP 成功”当作“可使用元数据”。可通过 `tui-launcher cache clear` 清理公开元数据缓存；当前没有 TTL / 条件请求，网络调用期间的取消仍受阻塞 IO 超时限制。
 
 
 ## 实例安装草稿

@@ -46,6 +46,22 @@ pub struct InstanceInfo {
     pub display_name: String,
     #[serde(default)]
     pub settings: Option<crate::config::InstanceSettings>,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    pub last_played: u64,
+    #[serde(default)]
+    pub play_count: u64,
+    #[serde(default)]
+    pub total_play_secs: u64,
+}
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct InstanceMeta {
+    pub display_name: String,
+    pub pinned: bool,
+    pub last_played: u64,
+    pub play_count: u64,
+    pub total_play_secs: u64,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TrashEntry {
@@ -76,6 +92,18 @@ impl RestoreOutcome {
     }
 }
 pub fn names(config: &Config) -> HashMap<String, String> {
+    metadata_map(config)
+        .into_iter()
+        .filter_map(|(id, meta)| {
+            if meta.display_name.is_empty() {
+                None
+            } else {
+                Some((id, meta.display_name))
+            }
+        })
+        .collect()
+}
+pub fn metadata_map(config: &Config) -> HashMap<String, InstanceMeta> {
     backend::installed(config)
         .into_iter()
         .filter_map(|id| {
@@ -86,13 +114,90 @@ pub fn names(config: &Config) -> HashMap<String, String> {
                 .join("tui-mc-instance.json");
             let bytes = fs::read(path).ok()?;
             let info: InstanceInfo = serde_json::from_slice(&bytes).ok()?;
-            if info.display_name.is_empty() {
-                None
-            } else {
-                Some((id, info.display_name))
-            }
+            Some((
+                id,
+                InstanceMeta {
+                    display_name: info.display_name,
+                    pinned: info.pinned,
+                    last_played: info.last_played,
+                    play_count: info.play_count,
+                    total_play_secs: info.total_play_secs,
+                },
+            ))
         })
         .collect()
+}
+pub fn toggle_pin(config: &Config, id: &str) -> Result<bool> {
+    let mut editor = InstanceMetadataEditor::begin(config, id)?;
+    let next = !editor
+        .value
+        .get("pinned")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    editor.value["pinned"] = json!(next);
+    editor.commit()?;
+    Ok(next)
+}
+pub fn record_play_session(
+    config: &Config,
+    id: &str,
+    started_epoch: u64,
+    elapsed_secs: u64,
+) -> Result<()> {
+    let mut editor = InstanceMetadataEditor::begin(config, id)?;
+    let prev_count = editor
+        .value
+        .get("play_count")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0);
+    let prev_secs = editor
+        .value
+        .get("total_play_secs")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0);
+    editor.value["last_played"] = json!(started_epoch);
+    editor.value["play_count"] = json!(prev_count.saturating_add(1));
+    editor.value["total_play_secs"] = json!(prev_secs.saturating_add(elapsed_secs));
+    editor.commit()
+}
+pub fn open_instance_dir(config: &Config, id: &str) -> Result<PathBuf> {
+    let dir = config.effective(id)?.instance_dir(id)?;
+    open_directory_in_os(&dir)?;
+    Ok(dir)
+}
+pub fn open_directory_in_os(dir: &Path) -> Result<()> {
+    reject_link(dir)?;
+    if !dir.is_dir() {
+        bail!("目标目录不存在：{}", dir.display());
+    }
+    #[cfg(target_os = "windows")]
+    let mut cmd = {
+        let mut c = std::process::Command::new("explorer.exe");
+        c.arg(dir);
+        c
+    };
+    #[cfg(target_os = "macos")]
+    let mut cmd = {
+        let mut c = std::process::Command::new("open");
+        c.arg(dir);
+        c
+    };
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let mut cmd = {
+        let mut c = std::process::Command::new("xdg-open");
+        c.arg(dir);
+        c
+    };
+    let mut child = cmd
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .with_context(|| format!("无法在系统文件管理器中打开：{}", dir.display()))?;
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
 }
 pub fn set_name(config: &Config, id: &str, name: &str) -> Result<()> {
     valid_id(id)?;
@@ -165,6 +270,107 @@ pub(crate) fn save_settings(config: &Config, id: &str) -> Result<()> {
     let _editor = InstanceMetadataEditor::begin(config, id)?;
     config.effective(id)?.validate()?;
     config.save()
+}
+pub(crate) fn override_state(
+    config: &Config,
+    id: &str,
+) -> Result<(crate::config::InstanceSettings, bool)> {
+    use crate::instance_config_service::InstanceConfigSource;
+    let source = crate::instance_config_service::FileInstanceConfigSource {
+        game_dir: &config.game_dir,
+        profile: None,
+    };
+    let persisted = source.load(id)?;
+    let mut merged = persisted.settings.unwrap_or_default();
+    if let Some(local) = config.instances.get(id) {
+        if local.min_memory_mb.is_some() {
+            merged.min_memory_mb = local.min_memory_mb;
+        }
+        if local.auto_memory.is_some() {
+            merged.auto_memory = local.auto_memory;
+        }
+        if local.width.is_some() {
+            merged.width = local.width;
+        }
+        if local.height.is_some() {
+            merged.height = local.height;
+        }
+        if local.java.is_some() {
+            merged.java = local.java.clone();
+        }
+        if local.memory_mb.is_some() {
+            merged.memory_mb = local.memory_mb;
+        }
+        if local.isolated.is_some() {
+            merged.isolated = local.isolated;
+        }
+        if local.jvm_args.is_some() {
+            merged.jvm_args = local.jvm_args.clone();
+        }
+        if local.game_args.is_some() {
+            merged.game_args = local.game_args.clone();
+        }
+        if local.fullscreen.is_some() {
+            merged.fullscreen = local.fullscreen;
+        }
+        if local.server.is_some() {
+            merged.server = local.server.clone();
+        }
+        if local.quick_play_world.is_some() {
+            merged.quick_play_world = local.quick_play_world.clone();
+        }
+        if local.game_language.is_some() {
+            merged.game_language = local.game_language.clone();
+        }
+        if local.patch_natives.is_some() {
+            merged.patch_natives = local.patch_natives;
+        }
+    }
+    Ok((merged, persisted.force_isolated))
+}
+fn clear_field_in(settings: &mut crate::config::InstanceSettings, index: usize) {
+    match index {
+        1 => settings.java = None,
+        2 => settings.memory_mb = None,
+        4 => settings.isolated = None,
+        5 => settings.jvm_args = None,
+        6 => settings.game_args = None,
+        8 => settings.width = None,
+        9 => settings.height = None,
+        13 => settings.fullscreen = None,
+        14 => settings.server = None,
+        15 => settings.game_language = None,
+        17 => settings.quick_play_world = None,
+        18 => settings.patch_natives = None,
+        19 => settings.auto_memory = None,
+        20 => settings.min_memory_mb = None,
+        _ => {}
+    }
+}
+pub(crate) fn clear_setting_field(config: &mut Config, id: &str, index: usize) -> Result<()> {
+    let mut editor = InstanceMetadataEditor::begin(config, id)?;
+    let mut candidate = config.clone();
+    if let Some(entry) = candidate.instances.get_mut(id) {
+        clear_field_in(entry, index);
+    }
+    if let Some(settings_val) = editor.value.get("settings").filter(|v| !v.is_null()) {
+        let mut persisted: crate::config::InstanceSettings =
+            serde_json::from_value(settings_val.clone())?;
+        clear_field_in(&mut persisted, index);
+        editor.value["settings"] = serde_json::to_value(persisted)?;
+        editor.commit()?;
+    }
+    if let Err(error) = candidate.save() {
+        if let Err(rollback) = editor.rollback() {
+            bail!(
+                "保存全局配置失败：{error:#}；恢复原实例设置也失败：{rollback:#}。请重新加载配置并检查 {}",
+                editor.path.display()
+            );
+        }
+        return Err(error).context("重置单项设置失败，原实例设置已保留");
+    }
+    *config = candidate;
+    Ok(())
 }
 pub(crate) fn reset_settings(config: &mut Config, id: &str) -> Result<()> {
     reset_settings_with(config, id, Config::save)
@@ -363,6 +569,25 @@ pub fn restore(config: &Config, token: &str) -> Result<RestoreOutcome> {
         .context("无法恢复实例；目标可能已存在，或文件系统不支持无覆盖移动")?;
     Ok(RestoreOutcome::committed(entry.id, &source))
 }
+pub fn purge_trash(config: &Config, token: &str) -> Result<String> {
+    valid_id(token)?;
+    let root = config.root()?;
+    let trash_root = root.join("tui-mc-trash");
+    reject_link(&trash_root)?;
+    let source = trash_root.join(token);
+    reject_link(&source)?;
+    let canonical_trash = fs::canonicalize(&trash_root)?;
+    let canonical_source = fs::canonicalize(&source)?;
+    if !canonical_source.starts_with(&canonical_trash) || canonical_source == canonical_trash {
+        bail!("回收站目录越界");
+    }
+    let entry: TrashEntry = serde_json::from_slice(&fs::read(source.join("entry.json"))?)?;
+    if entry.token != token {
+        bail!("回收站记录不一致");
+    }
+    fs::remove_dir_all(&canonical_source).context("彻底删除回收站实例失败")?;
+    Ok(entry.id)
+}
 pub fn data_files(
     root: &Path,
     include_personal: bool,
@@ -516,6 +741,7 @@ pub fn clone_instance(
         &serde_json::to_vec_pretty(&InstanceInfo {
             display_name: target.into(),
             settings: Some(snapshot.settings),
+            ..InstanceInfo::default()
         })?,
     )?;
     atomic_write(

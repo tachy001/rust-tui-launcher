@@ -1,5 +1,29 @@
 use std::path::{Path, PathBuf};
 
+pub(crate) fn data_dir() -> PathBuf {
+    PathBuf::from(".tui-mc")
+}
+
+pub(crate) fn metadata_cache_dir() -> PathBuf {
+    data_dir().join("cache")
+}
+
+pub(crate) fn clear_metadata_cache() -> anyhow::Result<usize> {
+    let dir = metadata_cache_dir().join("metadata");
+    if !dir.exists() {
+        return Ok(0);
+    }
+    let mut removed = 0usize;
+    for entry in std::fs::read_dir(&dir)? {
+        let entry = entry?;
+        if entry.file_type()?.is_file() {
+            std::fs::remove_file(entry.path())?;
+            removed += 1;
+        }
+    }
+    Ok(removed)
+}
+
 /// Java 8/17/21 classpath parsing does not consistently accept Win32 verbatim paths.
 pub fn for_java(path: &Path) -> PathBuf {
     #[cfg(windows)]

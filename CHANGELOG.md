@@ -1,5 +1,31 @@
 # 更新记录
 
+## 0.24.0
+
+- 新增 Mod 归档元数据解析服务（`src/mod_metadata_service.rs`）：支持 Fabric (`fabric.mod.json`)、Quilt (`quilt.mod.json`)、Forge / NeoForge (`mods.toml` / `neoforge.mods.toml` + `MANIFEST.MF` `${file.jarVersion}` 替换) 与旧版 `mcmod.info`。TUI Mod 列表双行展示名称、版本、加载器与作者，支持按名称/ID/作者筛选及按 `I` 查看完整 Mod 详情弹窗；CLI 新增 `mods <实例> info <文件名>`。
+- 新增资源包与光影包管理服务（`src/content_pack_service.rs`）：支持本地 `.zip` / 目录包列表（解析 `pack.mcmeta` 描述与格式版本，清理 `§` 颜色代码）、导入、启停、可逆移出备份与恢复，以及 Modrinth 在线搜索与安装。TUI 实例工作台新增「资源光影」子页；CLI 新增 `resourcepacks` 与 `shaderpacks` 子命令。
+- 新增 Modrinth 在线整合包浏览与一键安装：下载中心新增「在线搜索整合包」（`B`）弹窗，支持按 Minecraft 版本过滤、翻页与一键下载导入为新实例；CLI 新增 `pack-search` 与 `pack-install`。
+- 新增实例置顶（`P` / `instance pin`）、列表排序（`S`：最近游玩 / 名称排序 / 游戏版本）、游玩次数与累计时长统计、安全打开实例/游戏目录（`G` / `instance dir --open`）与存档摘要（最后修改时间、目录大小、数据包数量）。
+- 增强任务日志与全局维护：日志页支持实时关键词筛选（`/`）、原子导出（`S`）与清空（`X`）；全局设置新增「缓存与诊断」分类（清理元数据缓存、环境体检报告、打开游戏根目录）；CLI `list --json` 与 `doctor --json` 支持结构化 JSON 输出。
+- 消除全部 `#[allow(dead_code)]`，为所有模态弹窗底部按钮补齐原生鼠标点击命中区域，10 种界面语言达到 368/368 条文案 100% 覆盖。
+
+## 0.23.0
+
+- 模块化重构 TUI 架构与交互体验：
+  - 将前端拆分为 `ui/mod.rs`、`ui/state.rs`、`ui/editor.rs`、`ui/actions.rs`、`ui/input.rs`、`ui/theme.rs` 与 `ui/view/{mod,play,pages,modals}.rs`。
+  - 升级 `Editor` 输入组件，完整支持 Unicode / CJK 光标定位（`←/→`、`Home/End`、`Delete`、`Ctrl+W` 删词、`Ctrl+U` 清空与横向视口滚动）。
+- 新增 `InstanceSummaryService`（`src/instance_summary_service.rs`），基于版本继承链元数据精确识别加载器类型（`Vanilla`、`Fabric`、`Quilt`、`Forge`、`NeoForge`、`OptiFine`、`Forge+OF`）；新增 `src/paths.rs` 集中管理 `.tui-mc/cache` 路径，修复离线目录缓存读取不一致问题。
+- 完善 TUI 与 CLI 功能：
+  - Java 运行时扫描与选择弹窗（`V`）。
+  - 微软设备码登录弹窗（`M`）与账户令牌手动刷新（`F5`）。
+  - Mod 本地筛选（`/`）、已移出 Mod 备份浏览与恢复（`Z`）、Fabric 包内依赖检查（`C`）。
+  - 本地 OptiFine 安装包 `.jar` 直接安装流程。
+  - 两步式整合包预览与自定义实例 ID 导入（`I`）。
+  - 存档快速直连游玩（`Space` / `P`）与默认进入存档切换（`Q`）。
+  - 实例独立设置单项覆盖重置（`Del`）与双层覆盖状态（`launcher.json` + `tui-mc-instance.json`）精确识别。
+  - 回收站永久删除（`Del` / `tui-launcher instance purge <回收站ID>`）与元数据缓存清理（`tui-launcher cache clear`）。
+- 清理全部死键并补齐 10 种界面语言的 100% 译文覆盖（309/309 条文案）与占位符一致性校验。
+
 ## 0.22.0
 
 - 完整重构 TUI 终端用户界面架构：

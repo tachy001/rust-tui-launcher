@@ -14,7 +14,7 @@ use std::{path::Path, sync::mpsc, thread};
 const HELP: &str = "Rust TUI Launcher — Minecraft Java 终端启动器
 
 不带命令进入交互界面。
-  list                         列出本地版本
+  list [--json]                列出本地版本
   remote [搜索词]              官方版本目录（--snapshots 包含快照）
   install <版本>               安装原版
   repair <实例>                校验修复原版或继承实例
@@ -35,15 +35,22 @@ const HELP: &str = "Rust TUI Launcher — Minecraft Java 终端启动器
   java-install <主版本或实例>  安装 Mojang Java（如 8、17、21、25）
   import <mrpack或ZIP> [实例ID] 导入 Modrinth / CurseForge 整合包
   pack-info <mrpack或ZIP>       查看整合包格式与版本
+  pack-search <关键词> [--mc <版本>]  在线搜索 Modrinth 整合包
+  pack-install <项目> [新实例ID] [--version <版本ID>]  一键下载并导入 Modrinth 整合包
   export <实例> <mrpack路径>   导出 Mod / 配置，不包含存档与账户
   instance name <ID> <名称>   设置实例显示名称
+  instance pin <ID>           置顶 / 取消置顶实例
+  instance dir <ID> [--open]  查看或打开实例目录
   instance clone <ID> <新ID>  复制实例数据（含存档）
   instance remove <ID>         移至回收站，保留全部实例数据
   instance trash               列出回收站
   instance restore <回收站ID>  恢复实例
+  instance purge <回收站ID>    彻底删除回收站中的实例
   instance recover-loader <ID> --installer-stopped  确认安装器已停止后恢复中断的实例配置
-  doctor / --doctor            诊断配置、Java 和本地版本
+  cache clear                  清理元数据缓存
+  doctor / --doctor [--json]   诊断配置、Java 和本地版本
   mods <实例> list             列出 Mod
+  mods <实例> info <文件名>    查看 Mod 内部元数据详情
   mods <实例> add <JAR路径>    导入 Mod（不覆盖）
   mods <实例> toggle <文件名>  启用 / 禁用 Mod
   mods <实例> remove <文件名>  移出 Mod 并保留备份，修复不再恢复该文件
@@ -54,6 +61,8 @@ const HELP: &str = "Rust TUI Launcher — Minecraft Java 终端启动器
   mods <实例> download <项目> [版本ID]  安装项目与必需依赖
   mods <实例> updates          检查在线管理项目的更新
   mods <实例> check            检查 Fabric 包内依赖范围，不启动游戏
+  resourcepacks <实例> list|add|toggle|remove|removed|restore|search|download  管理资源包
+  shaderpacks <实例> list|add|toggle|remove|removed|restore|search|download    管理光影包
   account list                 列出账户
   account offline <用户名> [UUID]  添加离线账户，可沿用原存档身份
   account select <账户ID>      切换账户
@@ -317,6 +326,31 @@ pub fn run(config: Config, raw: Vec<String>) -> Result<()> {
             return Ok(());
         }
         "list" => {
+            if args.len() == 2 && args[1] == "--json" {
+                let installed = backend::installed(&config);
+                let summaries = crate::instance_summary_service::summarize_all(&config, &installed);
+                let metas = crate::instances::metadata_map(&config);
+                let payload: Vec<_> = installed
+                    .into_iter()
+                    .map(|id| {
+                        let sum = summaries.get(&id);
+                        let meta = metas.get(&id);
+                        serde_json::json!({
+                            "id": id,
+                            "display_name": meta.map(|m| m.display_name.as_str()).unwrap_or(""),
+                            "mc_version": sum.map(|s| s.mc_version.as_str()).unwrap_or(""),
+                            "loader": sum.map(|s| format!("{:?}", s.loader)).unwrap_or_else(|| "Vanilla".into()),
+                            "loader_version": sum.and_then(|s| s.loader_version.as_deref()),
+                            "pinned": meta.is_some_and(|m| m.pinned),
+                            "last_played": meta.map(|m| m.last_played).unwrap_or(0),
+                            "play_count": meta.map(|m| m.play_count).unwrap_or(0),
+                            "total_play_secs": meta.map(|m| m.total_play_secs).unwrap_or(0),
+                        })
+                    })
+                    .collect();
+                println!("{}", serde_json::to_string_pretty(&payload)?);
+                return Ok(());
+            }
             exact(&args, 1)?;
             for id in backend::installed(&config) {
                 println!("{id}");
@@ -354,6 +388,29 @@ pub fn run(config: Config, raw: Vec<String>) -> Result<()> {
                     exact(&args, 4)?;
                     crate::instances::set_name(&config, &args[2], &args[3])?;
                 }
+                "pin" => {
+                    exact(&args, 3)?;
+                    let pinned = crate::instances::toggle_pin(&config, &args[2])?;
+                    println!(
+                        "{} {}",
+                        args[2],
+                        if pinned {
+                            "已置顶"
+                        } else {
+                            "已取消置顶"
+                        }
+                    );
+                }
+                "dir" => {
+                    if args.len() == 4 && args[3] == "--open" {
+                        let dir = crate::instances::open_instance_dir(&config, &args[2])?;
+                        println!("{}", dir.display());
+                    } else {
+                        exact(&args, 3)?;
+                        let dir = config.effective(&args[2])?.instance_dir(&args[2])?;
+                        println!("{}", dir.display());
+                    }
+                }
                 "remove" => {
                     exact(&args, 3)?;
                     let entry = crate::instances::trash(&config, &args[2])?;
@@ -372,6 +429,11 @@ pub fn run(config: Config, raw: Vec<String>) -> Result<()> {
                     for entry in crate::instances::trash_list(&config)? {
                         println!("{} · {} · {}", entry.token, entry.id, entry.label);
                     }
+                }
+                "purge" => {
+                    exact(&args, 3)?;
+                    let id = crate::instances::purge_trash(&config, &args[2])?;
+                    println!("已彻底删除回收站实例：{id}");
                 }
                 "recover-loader" => {
                     exact(&args, 4)?;
@@ -394,18 +456,55 @@ pub fn run(config: Config, raw: Vec<String>) -> Result<()> {
                 return Ok(());
             }
         }
+        "cache" => {
+            exact(&args, 2)?;
+            if args[1] != "clear" {
+                bail!("用法：cache clear");
+            }
+            let count = crate::paths::clear_metadata_cache()?;
+            println!("已清理 {count} 个元数据缓存文件");
+            return Ok(());
+        }
         "java" | "doctor" | "--doctor" => {
-            exact(&args, 1)?;
-            println!("{} {}", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"));
-            println!("游戏目录: {}", config.game_dir.display());
-            println!("Java 设置: {}", config.java);
-            if args[0] != "java" {
-                println!("本地版本: {}", backend::installed(&config).join(", "));
+            let as_json = args[0] != "java" && args.len() == 2 && args[1] == "--json";
+            if !as_json {
+                exact(&args, 1)?;
+            }
+            if !as_json {
+                println!("{} {}", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"));
+                println!("游戏目录: {}", config.game_dir.display());
+                println!("Java 设置: {}", config.java);
+                if args[0] != "java" {
+                    println!("本地版本: {}", backend::installed(&config).join(", "));
+                }
             }
             let control = TaskControl::default();
             let signal = control.clone();
             ctrlc::set_handler(move || signal.cancel()).context("无法安装 Ctrl+C 处理器")?;
             let found = java::discover(&config, &control)?;
+            if as_json {
+                let runtimes: Vec<_> = found
+                    .iter()
+                    .map(|rt| {
+                        serde_json::json!({
+                            "major": rt.major(),
+                            "arch": rt.architecture.rule_name(),
+                            "path": rt.path.display().to_string(),
+                            "description": rt.description,
+                        })
+                    })
+                    .collect();
+                let report = serde_json::json!({
+                    "name": env!("CARGO_PKG_NAME"),
+                    "version": env!("CARGO_PKG_VERSION"),
+                    "game_dir": config.game_dir.display().to_string(),
+                    "java_setting": config.java,
+                    "installed": backend::installed(&config),
+                    "java_runtimes": runtimes,
+                });
+                println!("{}", serde_json::to_string_pretty(&report)?);
+                return Ok(());
+            }
             for runtime in &found {
                 println!(
                     "Java {} · {} · {}",
@@ -453,6 +552,28 @@ pub fn run(config: Config, raw: Vec<String>) -> Result<()> {
                         );
                     }
                 }
+                "info" => {
+                    exact(&args, 4)?;
+                    let entry = mods::list(&config, &args[1])?
+                        .into_iter()
+                        .find(|e| e.filename == args[3])
+                        .with_context(|| format!("找不到 Mod：{}", args[3]))?;
+                    println!("文件: {}", entry.filename);
+                    println!("状态: {}", if entry.enabled { "启用" } else { "禁用" });
+                    println!("大小: {} 字节", entry.size);
+                    if let Some(meta) = entry.metadata {
+                        println!("名称: {}", meta.name);
+                        println!("ID: {}", meta.id);
+                        println!("版本: {}", meta.version);
+                        println!("加载器: {}", meta.loader);
+                        if !meta.authors.is_empty() {
+                            println!("作者: {}", meta.authors.join(", "));
+                        }
+                        if !meta.description.is_empty() {
+                            println!("简介: {}", meta.description);
+                        }
+                    }
+                }
                 "add" => {
                     exact(&args, 4)?;
                     mods::import(&config, &args[1], Path::new(&args[3]))?;
@@ -495,6 +616,66 @@ pub fn run(config: Config, raw: Vec<String>) -> Result<()> {
                 }
                 _ => bail!("未知 Mod 命令"),
             };
+            return Ok(());
+        }
+        "resourcepacks" | "shaderpacks"
+            if !args
+                .get(2)
+                .is_some_and(|a| matches!(a.as_str(), "search" | "download")) =>
+        {
+            use crate::content_pack_service::{self, PackKind};
+            let kind = if args[0] == "resourcepacks" {
+                PackKind::ResourcePack
+            } else {
+                PackKind::ShaderPack
+            };
+            let id = args.get(1).context("未指定实例")?;
+            let action = args.get(2).map(String::as_str).unwrap_or("list");
+            match action {
+                "list" => {
+                    exact(&args, 3)?;
+                    for entry in content_pack_service::list(&config, id, kind)? {
+                        println!(
+                            "{} {:>8} {}",
+                            if entry.enabled { "启用" } else { "禁用" },
+                            entry.size,
+                            entry.filename
+                        );
+                    }
+                }
+                "add" => {
+                    exact(&args, 4)?;
+                    let added = content_pack_service::import(
+                        &config,
+                        id,
+                        kind,
+                        Path::new(&args[3]),
+                        &TaskControl::default(),
+                    )?;
+                    println!("已导入 {added}");
+                }
+                "toggle" => {
+                    exact(&args, 4)?;
+                    content_pack_service::toggle(&config, id, kind, &args[3])?;
+                }
+                "remove" => {
+                    exact(&args, 4)?;
+                    let backup = content_pack_service::remove(&config, id, kind, &args[3])?;
+                    println!("已移出，备份：{}", backup.display());
+                }
+                "removed" => {
+                    exact(&args, 3)?;
+                    for entry in content_pack_service::removed(&config, id, kind)? {
+                        println!("{} {}", entry.token, entry.filename);
+                    }
+                }
+                "restore" => {
+                    exact(&args, 4)?;
+                    let restored = content_pack_service::restore(&config, id, kind, &args[3])?;
+                    println!("已恢复 {restored}");
+                }
+                _ => bail!("未知{}命令", kind.label()),
+            }
             return Ok(());
         }
         "account" if args.get(1).is_some_and(|action| action != "login") => {
@@ -643,6 +824,77 @@ pub fn run(config: Config, raw: Vec<String>) -> Result<()> {
                     }
                     _ => bail!("未知在线 Mod 命令"),
                 };
+            }
+            "resourcepacks" | "shaderpacks" => {
+                use crate::content_pack_service::PackKind;
+                let kind = if args[0] == "resourcepacks" {
+                    PackKind::ResourcePack
+                } else {
+                    PackKind::ShaderPack
+                };
+                let id = args.get(1).context("未指定实例")?;
+                match args.get(2).map(String::as_str) {
+                    Some("search") => {
+                        exact(&args, 4)?;
+                        let result =
+                            backend.search_content_packs(&config, id, kind, &args[3], 0)?;
+                        for hit in result.hits {
+                            println!("{} · {} · {}", hit.project_id, hit.title, hit.description);
+                        }
+                    }
+                    Some("download") => {
+                        if !(4..=5).contains(&args.len()) {
+                            bail!("用法：{} <实例> download <项目> [版本ID]", args[0]);
+                        }
+                        let file = backend.install_content_pack(
+                            &config,
+                            id,
+                            kind,
+                            &args[3],
+                            args.get(4).map(String::as_str),
+                        )?;
+                        println!("已安装 {file}");
+                    }
+                    _ => bail!("未知{}在线命令", kind.label()),
+                }
+            }
+            "pack-search" => {
+                let query = args
+                    .get(1)
+                    .context("用法：pack-search <关键词> [--mc <版本>]")?;
+                let mc = if args.len() == 4 && args[2] == "--mc" {
+                    Some(args[3].as_str())
+                } else {
+                    exact(&args, 2)?;
+                    None
+                };
+                let res = backend.search_modpacks(query, mc, 0)?;
+                for hit in res.hits {
+                    println!("{} · {} · {}", hit.project_id, hit.title, hit.description);
+                }
+            }
+            "pack-install" => {
+                let project = args
+                    .get(1)
+                    .context("用法：pack-install <项目> [新实例ID] [--version <版本ID>]")?;
+                let mut instance_id: Option<&str> = None;
+                let mut version_id: Option<&str> = None;
+                let mut idx = 2;
+                while idx < args.len() {
+                    if args[idx] == "--version" {
+                        version_id =
+                            Some(args.get(idx + 1).context("--version 缺少版本 ID")?.as_str());
+                        idx += 2;
+                    } else if instance_id.is_none() {
+                        instance_id = Some(args[idx].as_str());
+                        idx += 1;
+                    } else {
+                        bail!("参数过多：{}", args[idx]);
+                    }
+                }
+                let created =
+                    backend.install_online_modpack(&config, project, version_id, instance_id)?;
+                println!("整合包已导入：{created}");
             }
             "export" => {
                 exact(&args, 3)?;

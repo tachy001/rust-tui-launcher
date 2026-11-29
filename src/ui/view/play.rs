@@ -1,0 +1,1062 @@
+use super::{instance_display, render_selectable_list, AccountExt, SelectList};
+use crate::localization::tr;
+use crate::ui::{
+    state::{
+        HitTarget, PaneFocus, WorkbenchTab, INSTANCE_SETTING_INDICES, LOADER_ITEMS,
+        OVERVIEW_ACTIONS, SETTINGS,
+    },
+    theme::{
+        bold, card_block, clip_str, display_width, divider, fg, loader_badge, loader_badge_for,
+        pad_right, panel_block, pill, render_panel_toolbar, split_columns, ACCENT, CANVAS_BG,
+        CARD_BG, DANGER, DIM, INFO, MUTED, ORANGE, SUBTEXT, TEXT, WARN,
+    },
+    App,
+};
+use ratatui::{
+    layout::{Constraint, Layout, Rect},
+    text::{Line, Span},
+    widgets::{ListItem, Padding, Paragraph},
+    Frame,
+};
+
+pub(super) fn short_setting_label(raw: &str) -> String {
+    let translated = tr(raw);
+    translated
+        .split(['（', '('])
+        .next()
+        .unwrap_or(translated)
+        .trim()
+        .to_owned()
+}
+
+pub(super) fn setting_hint(raw: &str) -> Option<String> {
+    let translated = tr(raw);
+    let (_, rest) = translated.split_once(['（', '('])?;
+    Some(rest.trim_end_matches(['）', ')']).trim().to_owned())
+}
+
+pub(super) fn is_bool_setting(index: usize) -> bool {
+    matches!(index, 4 | 12 | 13 | 18 | 19)
+}
+
+pub(super) fn format_setting_row(
+    idx: usize,
+    value: &str,
+    overridden: Option<bool>,
+    row_width: usize,
+) -> ListItem<'static> {
+    let label = short_setting_label(SETTINGS[idx]);
+    let (val_str, val_color) = if is_bool_setting(idx) {
+        if value == "true" {
+            (format!("◉ {}", tr("已开启")), ACCENT)
+        } else {
+            (format!("○ {}", tr("已关闭")), MUTED)
+        }
+    } else if value.is_empty() {
+        (tr("（未设置）").to_owned(), DIM)
+    } else {
+        (value.to_owned(), TEXT)
+    };
+
+    let scope_tag = match overridden {
+        Some(true) => Some((format!("[{}] ", tr("已覆盖")), WARN)),
+        Some(false) => Some((format!("[{}] ", tr("继承")), DIM)),
+        None => None,
+    };
+    let tag_w = scope_tag
+        .as_ref()
+        .map(|(t, _)| display_width(t))
+        .unwrap_or(0);
+    let right_max = (row_width / 2).max(14);
+    let clipped_val = clip_str(&val_str, right_max.saturating_sub(tag_w));
+    let label_budget = row_width
+        .saturating_sub(tag_w + display_width(&clipped_val) + 2)
+        .max(10);
+    let clipped_label = clip_str(&label, label_budget);
+    let gap = row_width
+        .saturating_sub(display_width(&clipped_label) + tag_w + display_width(&clipped_val));
+
+    let mut spans = vec![
+        Span::styled(clipped_label, fg(TEXT)),
+        Span::raw(" ".repeat(gap)),
+    ];
+    if let Some((tag, color)) = scope_tag {
+        spans.push(Span::styled(tag, fg(color)));
+    }
+    spans.push(Span::styled(clipped_val, bold(val_color)));
+    ListItem::new(Line::from(spans))
+}
+
+pub(super) fn draw_play(f: &mut Frame, app: &App, area: Rect) {
+    let (left_col, right_col) = split_columns(area, 42, 90);
+    if let Some(right_area) = right_col {
+        draw_instance_list_pane(f, app, left_col, app.focus == PaneFocus::Left);
+        draw_workbench_pane(f, app, right_area, app.focus == PaneFocus::Right);
+    } else if app.focus == PaneFocus::Left {
+        draw_instance_list_pane(f, app, left_col, true);
+    } else {
+        draw_workbench_pane(f, app, left_col, true);
+    }
+}
+
+fn draw_instance_list_pane(f: &mut Frame, app: &App, area: Rect, focused: bool) {
+    let visible = app.local_visible();
+    let count = visible.len();
+    let pos_tag = if count > 0 {
+        format!(" {}/{} ", app.instance_sel.min(count - 1) + 1, count)
+    } else {
+        " 0/0 ".into()
+    };
+    let block = panel_block(format!("{} ({count})", tr("实例列表")), focused)
+        .title_bottom(Line::styled(pos_tag, fg(MUTED)).right_aligned())
+        .padding(Padding::horizontal(1));
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+
+    let filter_left = if app.instance_query.is_empty() {
+        Line::from(vec![
+            Span::styled(" / ", bold(ACCENT).bg(CARD_BG)),
+            Span::styled(format!(" {} ", tr("搜索")), fg(MUTED)),
+            Span::styled(" P ", bold(ACCENT).bg(CARD_BG)),
+            Span::styled(format!(" {} ", tr("置顶")), fg(MUTED)),
+            Span::styled(" S ", bold(ACCENT).bg(CARD_BG)),
+            Span::styled(format!(" {} ", tr(app.instance_sort.label())), fg(INFO)),
+        ])
+    } else {
+        Line::from(vec![
+            Span::styled(" 筛选: ", fg(WARN)),
+            Span::styled(app.instance_query.clone(), bold(WARN)),
+            Span::styled(format!("  (/ {})", tr("修改")), fg(MUTED)),
+        ])
+    };
+    let list_area = render_panel_toolbar(
+        f,
+        inner,
+        filter_left,
+        Some(Line::styled(tr("Space 启动"), fg(ACCENT))),
+    );
+
+    let row_w = list_area.width.saturating_sub(3) as usize;
+    let items: Vec<ListItem> = visible
+        .iter()
+        .map(|id| {
+            let title = instance_display(app, id);
+            let (loader, l_color) = app
+                .summaries
+                .get(*id)
+                .map(|s| loader_badge_for(s.loader))
+                .unwrap_or_else(|| loader_badge(id));
+            let badge = format!("[{loader}]");
+            let is_pinned = app.instance_metas.get(*id).is_some_and(|m| m.pinned);
+            let is_last = app.config.last_version.as_deref() == Some(id.as_str());
+            let star = if is_pinned {
+                "◆ "
+            } else if is_last {
+                "★ "
+            } else {
+                ""
+            };
+            let star_color = if is_pinned { INFO } else { WARN };
+            let title_budget =
+                row_w.saturating_sub(display_width(&badge) + display_width(star) + 2);
+            let clipped_title = clip_str(&title, title_budget);
+            let gap = row_w.saturating_sub(
+                display_width(star) + display_width(&clipped_title) + display_width(&badge),
+            );
+
+            let line1 = Line::from(vec![
+                Span::styled(star, bold(star_color)),
+                Span::styled(clipped_title, bold(TEXT)),
+                Span::raw(" ".repeat(gap)),
+                Span::styled(badge, bold(l_color)),
+            ]);
+
+            let mc_ver = app
+                .summaries
+                .get(*id)
+                .map(|s| s.mc_version.as_str())
+                .filter(|v| !v.is_empty());
+            let meta = match app.config.effective(id) {
+                Ok(cfg) => {
+                    let mem = if cfg.auto_memory {
+                        format!("Auto≤{}M", cfg.memory_mb)
+                    } else {
+                        format!("{} MB", cfg.memory_mb)
+                    };
+                    let iso = if cfg.isolated {
+                        tr("独立目录")
+                    } else {
+                        tr("共享目录")
+                    };
+                    if let Some(mc) = mc_ver.filter(|mc| *mc != *id) {
+                        format!("  {mc} · {mem} · {iso}")
+                    } else {
+                        format!("  {mem} · {iso}")
+                    }
+                }
+                Err(_) => format!("  {id}"),
+            };
+            let line2 = Line::styled(clip_str(&meta, row_w), fg(MUTED));
+            ListItem::new(vec![line1, line2])
+        })
+        .collect();
+
+    let empty = if !app.instance_query.is_empty() {
+        vec![
+            Line::styled(format!(" {}", tr("没有匹配的本地实例。")), bold(WARN)),
+            Line::styled(
+                format!(" {}", tr("按 / 打开搜索框，Ctrl+U 清空过滤条件。")),
+                fg(MUTED),
+            ),
+        ]
+    } else {
+        vec![
+            Line::styled(format!(" {}", tr("还没有安装任何游戏实例。")), bold(TEXT)),
+            Line::raw(""),
+            Line::styled(
+                format!(" • {}", tr("按 2 前往「下载中心」获取并安装官方版本")),
+                fg(SUBTEXT),
+            ),
+            Line::styled(
+                format!(" • {}", tr("按 I 直接导入 .mrpack 或 CurseForge 整合包")),
+                fg(SUBTEXT),
+            ),
+            Line::styled(
+                format!(
+                    " • {}",
+                    tr("按 4 在「全局设置」中修改已有的 .minecraft 目录")
+                ),
+                fg(SUBTEXT),
+            ),
+        ]
+    };
+
+    render_selectable_list(
+        f,
+        app,
+        SelectList {
+            area: list_area,
+            pane: PaneFocus::Left,
+            selected: app.instance_sel,
+            row_height: 2,
+            focused,
+            empty: &empty,
+        },
+        items,
+    );
+}
+
+fn draw_workbench_pane(f: &mut Frame, app: &App, area: Rect, focused: bool) {
+    let active_id = app.active_instance();
+    let header_title = match &active_id {
+        Some(id) => tformat!("实例工作台 · {}", instance_display(app, id)),
+        None => tr("实例工作台").into(),
+    };
+    let bottom_hint = if focused {
+        tr(" ←→ 切换子标签 · Esc 返回实例列表 ")
+    } else {
+        tr(" Enter / → 进入工作台 ")
+    };
+    let block = panel_block(header_title, focused)
+        .title_bottom(Line::styled(bottom_hint, fg(MUTED)).right_aligned())
+        .padding(Padding::horizontal(1));
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+    app.hits
+        .borrow_mut()
+        .push((inner, HitTarget::FocusPane(PaneFocus::Right)));
+
+    let Some(id) = active_id else {
+        f.render_widget(
+            Paragraph::new(vec![
+                Line::raw(""),
+                Line::styled(
+                    format!(" {}", tr("请先在左侧实例列表选择或安装一个实例。")),
+                    fg(MUTED),
+                ),
+            ]),
+            inner,
+        );
+        return;
+    };
+
+    let show_hero = inner.height >= 16;
+    let content_area = if show_hero {
+        let [hero_area, tabs_area, body] = Layout::vertical([
+            Constraint::Length(5),
+            Constraint::Length(2),
+            Constraint::Min(4),
+        ])
+        .areas(inner);
+        draw_instance_hero_card(f, app, &id, hero_area);
+        draw_workbench_subtabs(f, app, tabs_area);
+        body
+    } else {
+        let [tabs_area, body] =
+            Layout::vertical([Constraint::Length(2), Constraint::Min(3)]).areas(inner);
+        draw_workbench_subtabs(f, app, tabs_area);
+        body
+    };
+
+    match app.wb_tab {
+        WorkbenchTab::Overview => draw_wb_overview(f, app, content_area, focused),
+        WorkbenchTab::Settings => draw_wb_settings(f, app, &id, content_area, focused),
+        WorkbenchTab::Mods => draw_wb_mods(f, app, &id, content_area, focused),
+        WorkbenchTab::Packs => draw_wb_packs(f, app, content_area, focused),
+        WorkbenchTab::Worlds => draw_wb_worlds(f, app, content_area, focused),
+        WorkbenchTab::Loaders => draw_wb_loaders(f, app, &id, content_area, focused),
+    }
+}
+
+fn draw_instance_hero_card(f: &mut Frame, app: &App, id: &str, area: Rect) {
+    let card = card_block(tr("当前实例概览"), INFO);
+    let inner = card.inner(area);
+    f.render_widget(card, area);
+    if inner.height == 0 {
+        return;
+    }
+
+    let name = instance_display(app, id);
+    let summary = app.summaries.get(id);
+    let (loader, l_color) = summary
+        .map(|s| loader_badge_for(s.loader))
+        .unwrap_or_else(|| loader_badge(id));
+    let loader_detail = match summary.and_then(|s| s.loader_version.as_deref()) {
+        Some(ver) => format!(
+            "{loader} {ver} (MC {})",
+            summary.map_or("", |s| &s.mc_version)
+        ),
+        None => match summary
+            .map(|s| s.mc_version.as_str())
+            .filter(|v| !v.is_empty())
+        {
+            Some(mc) => format!("{loader} · {mc}"),
+            None => loader.to_owned(),
+        },
+    };
+    let (acc_name, acc_kind, _) = app.accounts.active_summary(&app.config.username);
+    let enabled_mods = app.mod_list.iter().filter(|m| m.enabled).count();
+    let world_count = app.world_list.len();
+
+    let (mem_str, iso_str) = match app.config.effective(id) {
+        Ok(cfg) => (
+            if cfg.auto_memory {
+                tformat!("自动 (≤{} MB)", cfg.memory_mb)
+            } else {
+                format!("{} MB", cfg.memory_mb)
+            },
+            if cfg.isolated {
+                tr("独立实例目录")
+            } else {
+                tr("共享游戏目录")
+            },
+        ),
+        Err(_) => ("--".into(), tr("配置异常")),
+    };
+
+    let btn_label = format!(" ▶ Space {} ", tr("启动游戏"));
+    let btn_w = display_width(&btn_label) as u16;
+    let row0 = Rect::new(inner.x, inner.y, inner.width, 1);
+    if inner.width > btn_w + 10 {
+        let btn_rect = Rect::new(inner.x + inner.width - btn_w, inner.y, btn_w, 1);
+        app.hits.borrow_mut().push((btn_rect, HitTarget::LaunchNow));
+        f.render_widget(
+            Paragraph::new(Line::styled(btn_label, pill(CANVAS_BG, ACCENT)).right_aligned()),
+            row0,
+        );
+    }
+    let mut title_spans = vec![Span::styled(
+        clip_str(&name, inner.width.saturating_sub(btn_w + 4) as usize),
+        bold(TEXT),
+    )];
+    if name != id {
+        title_spans.push(Span::styled(format!("  ({id})"), fg(MUTED)));
+    }
+    f.render_widget(Paragraph::new(Line::from(title_spans)), row0);
+
+    if inner.height >= 3 {
+        let col_w = (inner.width as usize / 2).saturating_sub(2);
+        let java_tag = summary
+            .filter(|s| s.java_major > 0)
+            .map(|s| format!(" · J{}", s.java_major))
+            .unwrap_or_default();
+        let pack_tag = summary
+            .and_then(|s| s.pack_name.as_deref())
+            .map(|p| format!(" · {p}"))
+            .unwrap_or_default();
+        let left1 = format!("{}: {loader_detail}{java_tag}{pack_tag}", tr("加载器"));
+        let right1 = format!("{}: {acc_name} · {acc_kind}", tr("账户"));
+        let play_tag = app
+            .instance_metas
+            .get(id)
+            .filter(|m| m.play_count > 0)
+            .map(|m| {
+                format!(
+                    " · {} ({})",
+                    tformat!("{}次", m.play_count),
+                    crate::worlds::format_duration_hm(m.total_play_secs)
+                )
+            })
+            .unwrap_or_default();
+        let forced_tag = if summary.is_some_and(|s| s.force_isolated) {
+            "*"
+        } else {
+            ""
+        };
+        let left2 = format!("{}: {mem_str}{play_tag}", tr("内存"));
+        let right2 = format!(
+            "{iso_str}{forced_tag} · {enabled_mods} Mod · {world_count} {}",
+            tr("存档")
+        );
+
+        let r1 = Line::from(vec![
+            Span::styled(pad_right(&left1, col_w), fg(l_color)),
+            Span::raw("  "),
+            Span::styled(clip_str(&right1, col_w), fg(SUBTEXT)),
+        ]);
+        let r2 = Line::from(vec![
+            Span::styled(pad_right(&left2, col_w), fg(SUBTEXT)),
+            Span::raw("  "),
+            Span::styled(clip_str(&right2, col_w), fg(MUTED)),
+        ]);
+        f.render_widget(
+            Paragraph::new(vec![r1, r2]),
+            Rect::new(inner.x, inner.y + 1, inner.width, 2),
+        );
+    }
+}
+
+fn draw_workbench_subtabs(f: &mut Frame, app: &App, area: Rect) {
+    let [tab_row, rule_row] =
+        Layout::vertical([Constraint::Length(1), Constraint::Length(1)]).areas(area);
+    let mut spans = Vec::new();
+    let mut x = tab_row.x;
+
+    for tab in WorkbenchTab::ALL {
+        let label = match tab {
+            WorkbenchTab::Mods if !app.mod_list.is_empty() => {
+                format!(" {} ({}) ", tr(tab.label()), app.mod_list.len())
+            }
+            WorkbenchTab::Worlds if !app.world_list.is_empty() => {
+                format!(" {} ({}) ", tr(tab.label()), app.world_list.len())
+            }
+            _ => format!(" {} ", tr(tab.label())),
+        };
+        let w = display_width(&label) as u16;
+        if x + w <= tab_row.x + tab_row.width {
+            app.hits
+                .borrow_mut()
+                .push((Rect::new(x, tab_row.y, w, 1), HitTarget::WorkbenchTab(tab)));
+        }
+        let active = app.wb_tab == tab;
+        let style = if active && app.focus == PaneFocus::Right {
+            pill(CANVAS_BG, ACCENT)
+        } else if active {
+            bold(ACCENT).bg(CARD_BG)
+        } else {
+            fg(MUTED)
+        };
+        spans.push(Span::styled(label, style));
+        spans.push(Span::raw(" "));
+        x = x.saturating_add(w + 1);
+    }
+
+    f.render_widget(Paragraph::new(Line::from(spans)), tab_row);
+    f.render_widget(Paragraph::new(divider(rule_row.width)), rule_row);
+}
+
+fn draw_wb_overview(f: &mut Frame, app: &App, area: Rect, focused: bool) {
+    let w = area.width.saturating_sub(3) as usize;
+    let items: Vec<ListItem> = OVERVIEW_ACTIONS
+        .iter()
+        .enumerate()
+        .map(|(idx, (icon, title, desc))| {
+            let title_color = match idx {
+                0 => ACCENT,
+                9 => DANGER,
+                _ => TEXT,
+            };
+            let left = format!("{icon} {}", tr(title));
+            let left_col = 20.min(w / 2);
+            let desc_budget = w.saturating_sub(left_col + 2);
+            Line::from(vec![
+                Span::styled(pad_right(&left, left_col), bold(title_color)),
+                Span::raw("  "),
+                Span::styled(clip_str(tr(desc), desc_budget), fg(MUTED)),
+            ])
+            .into()
+        })
+        .collect();
+
+    render_selectable_list(
+        f,
+        app,
+        SelectList {
+            area,
+            pane: PaneFocus::Right,
+            selected: app.wb_overview_sel,
+            row_height: 1,
+            focused,
+            empty: &[],
+        },
+        items,
+    );
+}
+
+fn draw_wb_settings(f: &mut Frame, app: &App, id: &str, area: Rect, focused: bool) {
+    let toolbar_area = render_panel_toolbar(
+        f,
+        area,
+        Line::styled(
+            tr("实例独立覆盖参数 · 未修改项自动继承全局设置"),
+            fg(SUBTEXT),
+        ),
+        Some(Line::styled(tr("Del 重置单项 · D 重置全部"), fg(WARN))),
+    );
+    let w = toolbar_area.width.saturating_sub(3) as usize;
+    let items: Vec<ListItem> = INSTANCE_SETTING_INDICES
+        .iter()
+        .map(|&idx| {
+            let overridden = app.is_instance_overridden(id, idx);
+            let value = app.setting_value(Some(id), idx);
+            format_setting_row(idx, &value, Some(overridden), w)
+        })
+        .collect();
+
+    render_selectable_list(
+        f,
+        app,
+        SelectList {
+            area: toolbar_area,
+            pane: PaneFocus::Right,
+            selected: app.wb_setting_sel,
+            row_height: 1,
+            focused,
+            empty: &[],
+        },
+        items,
+    );
+}
+
+fn draw_wb_mods(f: &mut Frame, app: &App, _id: &str, area: Rect, focused: bool) {
+    let w = area.width.saturating_sub(3) as usize;
+    if let Some(removed) = &app.mod_removed {
+        let body = render_panel_toolbar(
+            f,
+            area,
+            Line::styled(
+                tformat!("已移出的 Mod 备份 ({})", removed.len()),
+                bold(WARN),
+            ),
+            Some(Line::styled(tr("Enter 恢复 · Esc/L 返回列表"), fg(MUTED))),
+        );
+        let items = removed
+            .iter()
+            .map(|entry| {
+                ListItem::new(Line::from(vec![
+                    Span::styled("↺ ", bold(ACCENT)),
+                    Span::styled(clip_str(&entry.filename, w.saturating_sub(4)), fg(TEXT)),
+                ]))
+            })
+            .collect();
+        let empty = [Line::styled(
+            format!(" {}", tr("没有可恢复的 Mod 备份")),
+            fg(MUTED),
+        )];
+        render_selectable_list(
+            f,
+            app,
+            SelectList {
+                area: body,
+                pane: PaneFocus::Right,
+                selected: app.mod_sel,
+                row_height: 1,
+                focused,
+                empty: &empty,
+            },
+            items,
+        );
+    } else if let Some((project, versions)) = &app.mod_versions {
+        let body = render_panel_toolbar(
+            f,
+            area,
+            Line::from(vec![
+                Span::styled(format!("{} · ", tr("选择兼容版本")), bold(INFO)),
+                Span::styled(project.clone(), fg(SUBTEXT)),
+            ]),
+            Some(Line::styled(tr("Backspace 返回 · L 本地列表"), fg(MUTED))),
+        );
+        let items = versions
+            .iter()
+            .map(|ver| {
+                let c = match ver.version_type.as_str() {
+                    "release" => ACCENT,
+                    "beta" => WARN,
+                    _ => ORANGE,
+                };
+                ListItem::new(Line::from(vec![
+                    Span::styled(pad_right(&ver.version_number, 18), bold(TEXT)),
+                    Span::styled(pad_right(&ver.version_type, 10), fg(c)),
+                    Span::styled(
+                        ver.date_published.get(..10).unwrap_or("").to_owned(),
+                        fg(MUTED),
+                    ),
+                ]))
+            })
+            .collect();
+        let empty = [Line::styled(format!(" {}", tr("没有兼容版本")), fg(MUTED))];
+        render_selectable_list(
+            f,
+            app,
+            SelectList {
+                area: body,
+                pane: PaneFocus::Right,
+                selected: app.mod_sel,
+                row_height: 1,
+                focused,
+                empty: &empty,
+            },
+            items,
+        );
+    } else if let Some(search) = &app.mod_search {
+        let body = render_panel_toolbar(
+            f,
+            area,
+            Line::from(vec![
+                Span::styled("Modrinth · ", bold(ACCENT)),
+                Span::styled(
+                    format!(
+                        "{} ({}/{})",
+                        app.mod_query,
+                        search.offset.saturating_add(1),
+                        search.total_hits
+                    ),
+                    fg(TEXT),
+                ),
+            ]),
+            Some(Line::styled(
+                tr("Enter 安装 · V 选版本 · N/P 翻页 · L 本地"),
+                fg(MUTED),
+            )),
+        );
+        let items = search
+            .hits
+            .iter()
+            .map(|hit| {
+                ListItem::new(vec![
+                    Line::from(vec![
+                        Span::styled(clip_str(&hit.title, w.saturating_sub(18)), bold(TEXT)),
+                        Span::styled(format!("  ({})", clip_str(&hit.slug, 14)), fg(DIM)),
+                    ]),
+                    Line::styled(
+                        format!("  {}", clip_str(&hit.description, w.saturating_sub(2))),
+                        fg(MUTED),
+                    ),
+                ])
+            })
+            .collect();
+        let empty = [Line::styled(
+            format!(" {}", tr("没有匹配项目，按 B 修改关键词")),
+            fg(MUTED),
+        )];
+        render_selectable_list(
+            f,
+            app,
+            SelectList {
+                area: body,
+                pane: PaneFocus::Right,
+                selected: app.mod_sel,
+                row_height: 2,
+                focused,
+                empty: &empty,
+            },
+            items,
+        );
+    } else {
+        let visible = app.visible_local_mods();
+        let enabled = app.mod_list.iter().filter(|m| m.enabled).count();
+        let left_label = if app.mod_local_query.is_empty() {
+            Line::styled(
+                tformat!(
+                    "{enabled} 个启用 · 共 {total} 个",
+                    enabled = enabled,
+                    total = app.mod_list.len()
+                ),
+                fg(SUBTEXT),
+            )
+        } else {
+            Line::from(vec![
+                Span::styled(format!("筛选: {} ", app.mod_local_query), bold(WARN)),
+                Span::styled(
+                    format!("({}/{})", visible.len(), app.mod_list.len()),
+                    fg(MUTED),
+                ),
+            ])
+        };
+        let body = render_panel_toolbar(
+            f,
+            area,
+            left_label,
+            Some(Line::styled(
+                tr("/ 筛选 · I 详情 · A 导入 · B 搜索 · Z 备份 · C 检查"),
+                fg(ACCENT),
+            )),
+        );
+        let items = visible
+            .iter()
+            .map(|entry| {
+                let (dot, status_text, color) = if entry.enabled {
+                    ("● ", tr("已启用"), ACCENT)
+                } else {
+                    ("○ ", tr("已禁用"), WARN)
+                };
+                let right = format!("{:>5} KB  [{status_text}]", entry.size / 1024);
+                let title = match &entry.metadata {
+                    Some(meta) if !meta.version.is_empty() => {
+                        format!("{} v{} [{}]", meta.name, meta.version, meta.loader)
+                    }
+                    Some(meta) => format!("{} [{}]", meta.name, meta.loader),
+                    None => entry.filename.clone(),
+                };
+                let name_budget = w.saturating_sub(display_width(&right) + 4);
+                let clipped = clip_str(&title, name_budget);
+                let gap = w.saturating_sub(2 + display_width(&clipped) + display_width(&right));
+                let sub = match &entry.metadata {
+                    Some(meta) if !meta.authors.is_empty() => {
+                        format!("  {} · {}", entry.filename, meta.authors.join(", "))
+                    }
+                    Some(meta) if !meta.description.is_empty() => {
+                        format!(
+                            "  {} · {}",
+                            entry.filename,
+                            meta.description.lines().next().unwrap_or("")
+                        )
+                    }
+                    _ => format!("  {}", entry.filename),
+                };
+                ListItem::new(vec![
+                    Line::from(vec![
+                        Span::styled(dot, bold(color)),
+                        Span::styled(clipped, fg(if entry.enabled { TEXT } else { MUTED })),
+                        Span::raw(" ".repeat(gap)),
+                        Span::styled(right, fg(color)),
+                    ]),
+                    Line::styled(clip_str(&sub, w), fg(DIM)),
+                ])
+            })
+            .collect();
+        let empty = [
+            Line::styled(format!(" {}", tr("当前实例还没有安装 Mod。")), bold(TEXT)),
+            Line::styled(
+                format!(" • {}", tr("按 B 搜索并自动下载兼容的 Modrinth 模组")),
+                fg(SUBTEXT),
+            ),
+            Line::styled(
+                format!(" • {}", tr("按 A 从本机导入 .jar 模组文件")),
+                fg(SUBTEXT),
+            ),
+        ];
+        render_selectable_list(
+            f,
+            app,
+            SelectList {
+                area: body,
+                pane: PaneFocus::Right,
+                selected: app.mod_sel,
+                row_height: 2,
+                focused,
+                empty: &empty,
+            },
+            items,
+        );
+    }
+}
+
+fn draw_wb_packs(f: &mut Frame, app: &App, area: Rect, focused: bool) {
+    let w = area.width.saturating_sub(3) as usize;
+    let kind_label = tr(app.pack_kind.label());
+    if let Some(removed) = &app.pack_removed {
+        let body = render_panel_toolbar(
+            f,
+            area,
+            Line::styled(
+                tformat!("已移出的{}备份 ({})", kind_label, removed.len()),
+                bold(WARN),
+            ),
+            Some(Line::styled(tr("Enter 恢复 · Esc/L 返回列表"), fg(MUTED))),
+        );
+        let items = removed
+            .iter()
+            .map(|entry| {
+                ListItem::new(Line::from(vec![
+                    Span::styled("↺ ", bold(ACCENT)),
+                    Span::styled(clip_str(&entry.filename, w.saturating_sub(4)), fg(TEXT)),
+                ]))
+            })
+            .collect();
+        let empty = [Line::styled(
+            format!(" {}", tr("没有可恢复的备份")),
+            fg(MUTED),
+        )];
+        render_selectable_list(
+            f,
+            app,
+            SelectList {
+                area: body,
+                pane: PaneFocus::Right,
+                selected: app.pack_sel,
+                row_height: 1,
+                focused,
+                empty: &empty,
+            },
+            items,
+        );
+    } else if let Some(search) = &app.pack_search {
+        let body = render_panel_toolbar(
+            f,
+            area,
+            Line::from(vec![
+                Span::styled(format!("Modrinth ({kind_label}) · "), bold(ACCENT)),
+                Span::styled(
+                    format!(
+                        "{} ({}/{})",
+                        app.pack_query,
+                        search.offset.saturating_add(1),
+                        search.total_hits
+                    ),
+                    fg(TEXT),
+                ),
+            ]),
+            Some(Line::styled(
+                tr("Enter 安装 · N/P 翻页 · L 返回列表"),
+                fg(MUTED),
+            )),
+        );
+        let items = search
+            .hits
+            .iter()
+            .map(|hit| {
+                ListItem::new(vec![
+                    Line::from(vec![
+                        Span::styled(clip_str(&hit.title, w.saturating_sub(18)), bold(TEXT)),
+                        Span::styled(format!("  ({})", clip_str(&hit.slug, 14)), fg(DIM)),
+                    ]),
+                    Line::styled(
+                        format!("  {}", clip_str(&hit.description, w.saturating_sub(2))),
+                        fg(MUTED),
+                    ),
+                ])
+            })
+            .collect();
+        let empty = [Line::styled(
+            format!(" {}", tr("没有匹配项目，按 B 修改关键词")),
+            fg(MUTED),
+        )];
+        render_selectable_list(
+            f,
+            app,
+            SelectList {
+                area: body,
+                pane: PaneFocus::Right,
+                selected: app.pack_sel,
+                row_height: 2,
+                focused,
+                empty: &empty,
+            },
+            items,
+        );
+    } else {
+        let body = render_panel_toolbar(
+            f,
+            area,
+            Line::styled(
+                tformat!("{} ({})", kind_label, app.pack_list.len()),
+                bold(INFO),
+            ),
+            Some(Line::styled(
+                tr("S 切换资源/光影 · A 导入 · B 搜索 · Z 备份"),
+                fg(ACCENT),
+            )),
+        );
+        let items = app
+            .pack_list
+            .iter()
+            .map(|entry| {
+                let (dot, status_text, color) = if entry.is_directory {
+                    ("▪ ", tr("目录"), INFO)
+                } else if entry.enabled {
+                    ("● ", tr("已启用"), ACCENT)
+                } else {
+                    ("○ ", tr("已禁用"), WARN)
+                };
+                let right = if entry.is_directory {
+                    format!("[{status_text}]")
+                } else {
+                    format!(
+                        "{}  [{status_text}]",
+                        crate::worlds::format_bytes(entry.size)
+                    )
+                };
+                let name_budget = w.saturating_sub(display_width(&right) + 4);
+                let clipped = clip_str(&entry.display_name, name_budget);
+                let gap = w.saturating_sub(2 + display_width(&clipped) + display_width(&right));
+                let desc = if !entry.description.is_empty() {
+                    format!("  {}", entry.description)
+                } else {
+                    format!("  {}", entry.filename)
+                };
+                ListItem::new(vec![
+                    Line::from(vec![
+                        Span::styled(dot, bold(color)),
+                        Span::styled(clipped, fg(if entry.enabled { TEXT } else { MUTED })),
+                        Span::raw(" ".repeat(gap)),
+                        Span::styled(right, fg(color)),
+                    ]),
+                    Line::styled(clip_str(&desc, w), fg(DIM)),
+                ])
+            })
+            .collect();
+        let empty = [
+            Line::styled(
+                format!(" {}", tformat!("当前实例还没有安装{}。", kind_label)),
+                bold(TEXT),
+            ),
+            Line::styled(
+                format!(" • {}", tr("按 B 搜索并下载 Modrinth 资源/光影")),
+                fg(SUBTEXT),
+            ),
+            Line::styled(
+                format!(" • {}", tr("按 A 从本机导入 .zip 压缩包")),
+                fg(SUBTEXT),
+            ),
+        ];
+        render_selectable_list(
+            f,
+            app,
+            SelectList {
+                area: body,
+                pane: PaneFocus::Right,
+                selected: app.pack_sel,
+                row_height: 2,
+                focused,
+                empty: &empty,
+            },
+            items,
+        );
+    }
+}
+
+fn draw_wb_worlds(f: &mut Frame, app: &App, area: Rect, focused: bool) {
+    let body = render_panel_toolbar(
+        f,
+        area,
+        Line::styled(
+            tformat!("共 {} 个本地存档世界", app.world_list.len()),
+            fg(SUBTEXT),
+        ),
+        Some(Line::styled(
+            tr("Space 直连游玩 · Enter 备份 · I 导入 · Q 设为默认"),
+            fg(ACCENT),
+        )),
+    );
+    let w = body.width.saturating_sub(3) as usize;
+    let default_world = app
+        .active_instance()
+        .and_then(|id| app.config.effective(&id).ok())
+        .map(|cfg| cfg.quick_play_world)
+        .unwrap_or_default();
+    let items = app
+        .world_list
+        .iter()
+        .map(|world| {
+            let is_default = !default_world.is_empty() && default_world == world.name;
+            let action = if is_default {
+                format!("★ [{}]", tr("默认进入"))
+            } else {
+                format!("[{}]", tr("Enter 备份"))
+            };
+            let name_budget = w.saturating_sub(display_width(&action) + 5);
+            let clipped = clip_str(&world.name, name_budget);
+            let gap = w.saturating_sub(2 + display_width(&clipped) + display_width(&action));
+            let mtime = world
+                .last_modified
+                .map(crate::worlds::format_epoch_short)
+                .unwrap_or_else(|| "-".into());
+            let size = crate::worlds::format_bytes(world.size_bytes);
+            let sub = format!("  {mtime} · {size} · {} datapacks", world.datapacks);
+            ListItem::new(vec![
+                Line::from(vec![
+                    Span::styled("▪ ", fg(INFO)),
+                    Span::styled(clipped, bold(TEXT)),
+                    Span::raw(" ".repeat(gap)),
+                    Span::styled(action, fg(if is_default { ACCENT } else { MUTED })),
+                ]),
+                Line::styled(clip_str(&sub, w), fg(DIM)),
+            ])
+        })
+        .collect();
+
+    let empty = [
+        Line::styled(format!(" {}", tr("暂无本地存档世界。")), bold(TEXT)),
+        Line::styled(
+            format!(
+                " {}",
+                tr("按 I 可从 ZIP 压缩包导入存档（不会覆盖已有世界）。")
+            ),
+            fg(MUTED),
+        ),
+    ];
+    render_selectable_list(
+        f,
+        app,
+        SelectList {
+            area: body,
+            pane: PaneFocus::Right,
+            selected: app.world_sel,
+            row_height: 2,
+            focused,
+            empty: &empty,
+        },
+        items,
+    );
+}
+
+fn draw_wb_loaders(f: &mut Frame, app: &App, id: &str, area: Rect, focused: bool) {
+    let body = render_panel_toolbar(
+        f,
+        area,
+        Line::styled(
+            tformat!("为 {} 安装加载器或优化组件", instance_display(app, id)),
+            fg(SUBTEXT),
+        ),
+        Some(Line::styled(tr("Enter 选择组件版本"), fg(ACCENT))),
+    );
+    let w = body.width.saturating_sub(3) as usize;
+    let items = LOADER_ITEMS
+        .iter()
+        .map(|(name, desc)| {
+            let (_, color) = loader_badge(name);
+            ListItem::new(vec![
+                Line::styled(format!("◈ {name}"), bold(color)),
+                Line::styled(
+                    format!("  {}", clip_str(tr(desc), w.saturating_sub(2))),
+                    fg(MUTED),
+                ),
+            ])
+        })
+        .collect();
+
+    render_selectable_list(
+        f,
+        app,
+        SelectList {
+            area: body,
+            pane: PaneFocus::Right,
+            selected: app.wb_loader_sel,
+            row_height: 2,
+            focused,
+            empty: &[],
+        },
+        items,
+    );
+}

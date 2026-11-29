@@ -12,13 +12,13 @@ Rust 编写的 Minecraft Java 版终端启动器，使用 Ratatui + Crossterm。
 - Fabric / Quilt 官方配置安装；Forge / NeoForge 官方命令行安装器入口。
 - Java 自动发现与匹配、Mojang 官方 Java 运行时下载；自动模式缺少建议版本时尝试安装。
 - 版本隔离与每实例设置：Java、内存、隔离方式、JVM / 游戏附加参数、窗口尺寸、全屏、快速游玩与游戏语言。
-- Mod JAR 导入与启用 / 禁用；Modrinth `.mrpack` 与 CurseForge ZIP 导入新隔离实例，校验下载文件并合并 overrides。
+- Mod JAR 元数据解析与导入 / 启用 / 禁用、资源包与光影包管理（`resourcepacks` / `shaderpacks`）、Modrinth 在线搜索整合包一键安装（`pack-search` / `pack-install`）及 `.mrpack` / CurseForge ZIP 导入导出。
 - 多离线账户；微软浏览器授权登录（PKCE / 本地回调）、备用设备码登录、Xbox / Minecraft 资格检查、令牌刷新与系统安全凭证存储。发布者需内置本启动器的微软应用 ID，普通用户无需申请或填写 ID，见 [微软登录配置](docs/MICROSOFT-LOGIN.md)。
 - 实时游戏日志、历史日志查看、退出状态、明确确认后终止游戏、后台任务错误恢复。
 - TUI、命令行、F1 操作帮助和原子配置保存。
 
 Java 子进程不会继承 `JAVA_TOOL_OPTIONS`、`_JAVA_OPTIONS`、`JDK_JAVA_OPTIONS`，避免外部设置绕过启动器的内存和参数检查。需要的游戏 JVM 选项请写入全局或实例的 JVM 参数；检测到这些环境变量时，游戏 / 官方安装器启动日志会提示变量名称，不输出其值。此规则也用于 Java 探测；系统环境、PATH、语言和图形环境保持原样，官方安装器目前没有独立的自定义 JVM 参数入口。
-- 10 种界面语言即时切换，语言列表显示译文完成数（新增语言尚有英文回退，阿拉伯语排版为实验支持）；游戏语言可跟随启动器或按实例指定，兼容旧版语言代码。
+- 10 种界面语言即时切换，实现 100% 译文覆盖（阿拉伯语排版为实验支持）；游戏语言可跟随启动器或按实例指定，兼容旧版语言代码。
 
 **实现不等于全部实测。** Windows 上已实际安装并启动原版 1.21.1 和 Fabric 0.19.5，完成图形、声音与资源初始化；也已下载并运行 Mojang Java 21。Forge 52.1.20 与 NeoForge 21.1.264 已完成官方安装器、客户端补丁生成和后续资源校验，详见 [Forge 记录](docs/FORGE-VALIDATION.md)与 [NeoForge 记录](docs/NEOFORGE-VALIDATION.md)，尚未启动这两个游戏实例。微软真实登录及跨平台行为仍未验收；整合包已有本地 ZIP 导入与修复证据，真实平台联网导入仍需验证，详见 [ROADMAP.md](ROADMAP.md)。
 
@@ -43,7 +43,7 @@ Java 探测、macOS 图形启动参数和本地库目录已作兼容处理，支
 cargo run --release
 ```
 
-默认 Java 为 `auto`。一级入口只有账户、实例管理、实例列表、下载、设置。首次使用按 4 进入下载，R 获取版本，Enter 安装；完成后按 3 进入实例列表，Enter 管理所选实例，Space 启动。Java 检测位于设置中，Mod、存档和加载器等位于实例管理中。Esc 返回上一级。若使用已有 `.minecraft`，请在设置 › 通用中指定目录。默认隔离目录会将存档、Mod、配置放在 `versions/<实例ID>/`，不会自动迁移共享目录里的旧存档。
+默认 Java 为 `auto`。TUI 顶部提供五个工作区：**1 启动与实例、2 下载中心、3 账户管理、4 全局设置、5 任务日志**。首次使用按 `2` 进入下载中心，按 `R` 获取官方版本并按 `Enter` 安装（或按 `B` 在线搜索 Modrinth 整合包）；完成后按 `1` 回到启动与实例，左侧支持 `P` 置顶、`S` 排序、`G` 打开目录与 `Space` 直接启动，按 `Enter`/`→` 进入右侧工作台管理独立设置、Mod（`I` 查看详情）、资源光影、存档与组件。支持 `tui-launcher list --json`、`doctor --json`、`instance purge <回收站ID>` 与 `cache clear`。若使用已有 `.minecraft`，请在「4 全局设置 › 通用」中指定目录。默认隔离目录会将存档、Mod、配置放在 `versions/<实例ID>/`，不会自动迁移共享目录里的旧存档。
 
 ## 文档
 

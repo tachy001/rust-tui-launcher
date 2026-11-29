@@ -153,6 +153,38 @@ fn choose(mut versions: Vec<ModVersion>, target: &Target) -> Result<ModVersion> 
         .next()
         .context("该项目没有适用于当前 Minecraft / 加载器的版本")
 }
+pub(crate) fn modpack_search_facets(mc_version: Option<&str>) -> serde_json::Value {
+    let mut facets = vec![vec!["project_type:modpack".to_owned()]];
+    if let Some(mc) = mc_version.map(str::trim).filter(|s| !s.is_empty()) {
+        facets.push(vec![format!("versions:{mc}")]);
+    }
+    serde_json::Value::from(facets)
+}
+
+pub(crate) fn select_mrpack_file(version: &ModVersion) -> Result<&ModFile> {
+    let candidates = version
+        .files
+        .iter()
+        .filter(|file| file.filename.to_lowercase().ends_with(".mrpack"))
+        .collect::<Vec<_>>();
+    let file = candidates
+        .iter()
+        .find(|file| file.primary)
+        .or_else(|| candidates.first())
+        .copied()
+        .context("该版本没有 .mrpack 整合包文件")?;
+    valid_id(&file.filename)?;
+    let url = reqwest::Url::parse(&file.url)?;
+    if url.scheme() != "https" {
+        bail!("整合包文件必须使用 HTTPS");
+    }
+    let hash = file.hashes.get("sha1").context("整合包文件没有 SHA-1")?;
+    if hash.len() != 40 || !hash.bytes().all(|c| c.is_ascii_hexdigit()) {
+        bail!("整合包文件 SHA-1 无效");
+    }
+    Ok(file)
+}
+
 pub(crate) fn primary_file(version: &ModVersion) -> Result<&ModFile> {
     let candidates = version
         .files
@@ -236,6 +268,64 @@ impl Backend {
             .append_pair("limit", "20")
             .append_pair("offset", &offset.to_string());
         serde_json::from_value(self.get_json(url.as_str())?).context("Modrinth 搜索响应格式错误")
+    }
+    pub fn search_modpacks(
+        &self,
+        query: &str,
+        mc_version: Option<&str>,
+        offset: u64,
+    ) -> Result<SearchResult> {
+        let facets = modpack_search_facets(mc_version);
+        let mut url = reqwest::Url::parse(&format!("{API}/search"))?;
+        url.query_pairs_mut()
+            .append_pair("query", query)
+            .append_pair("facets", &facets.to_string())
+            .append_pair("limit", "20")
+            .append_pair("offset", &offset.to_string());
+        serde_json::from_value(self.get_json(url.as_str())?)
+            .context("Modrinth 整合包搜索响应格式错误")
+    }
+    pub fn install_online_modpack(
+        &self,
+        config: &Config,
+        project: &str,
+        requested_version: Option<&str>,
+        instance_id: Option<&str>,
+    ) -> Result<String> {
+        identifier(project)?;
+        let version: ModVersion = if let Some(ver_id) = requested_version {
+            identifier(ver_id)?;
+            serde_json::from_value(self.get_json(&format!("{API}/version/{ver_id}"))?)?
+        } else {
+            let mut url = reqwest::Url::parse(&format!("{API}/project/{project}/version"))?;
+            url.query_pairs_mut()
+                .append_pair("include_changelog", "false");
+            let mut versions: Vec<ModVersion> =
+                serde_json::from_value(self.get_json(url.as_str())?)?;
+            versions.retain(|v| select_mrpack_file(v).is_ok());
+            versions.sort_by(|a, b| {
+                version_rank(&a.version_type)
+                    .cmp(&version_rank(&b.version_type))
+                    .then_with(|| b.date_published.cmp(&a.date_published))
+            });
+            versions
+                .into_iter()
+                .next()
+                .context("该项目没有可下载的 .mrpack 整合包文件")?
+        };
+        let file = select_mrpack_file(&version)?;
+        let sha1 = file.hashes.get("sha1").cloned().unwrap_or_default();
+        let dir = crate::paths::data_dir().join("pack-downloads");
+        fs::create_dir_all(&dir)?;
+        let dest = dir.join(format!("{sha1}-{}", file.filename));
+        self.downloader().fetch(&Download {
+            url: file.url.clone(),
+            dest: dest.clone(),
+            sha1: Some(sha1),
+            size: Some(file.size),
+            alternatives: vec![],
+        })?;
+        self.import_pack(config, &dest, instance_id)
     }
     pub fn mod_versions(
         &self,

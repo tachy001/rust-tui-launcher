@@ -84,7 +84,7 @@ impl Backend {
     }
 }
 
-fn parse_manifest(bytes: &[u8]) -> Result<Manifest> {
+pub(crate) fn parse_manifest(bytes: &[u8]) -> Result<Manifest> {
     let manifest: Manifest = serde_json::from_slice(bytes)?;
     if manifest.versions.is_empty() {
         bail!("官方版本目录为空");

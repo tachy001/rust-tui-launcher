@@ -269,6 +269,11 @@ impl Backend {
             device.user_code,
             device.expires_in / 60
         ));
+        let _ = self.tx.send(crate::backend::Message::DeviceCode {
+            verification_uri: device.verification_uri.clone(),
+            user_code: device.user_code.clone(),
+            expires_in: device.expires_in,
+        });
         if let Err(error) = SystemBrowser.open(&device.verification_uri) {
             self.log(format!("{error:#}；请手动打开上面的微软登录地址"));
         }
@@ -389,6 +394,19 @@ impl Backend {
             .commit_login(account, &oauth.refresh_token, access)?;
         }
         Ok(format!("正版账户已登录：{name}"))
+    }
+    pub fn refresh_account_by_id(&self, id: &str) -> Result<String> {
+        let accounts = Accounts::load()?;
+        let account = accounts
+            .entries
+            .iter()
+            .find(|a| a.id == id)
+            .context("未找到指定账户")?;
+        if account.kind != AccountKind::Microsoft {
+            bail!("只有微软正版账户支持刷新令牌");
+        }
+        self.refresh_account(account)?;
+        Ok(format!("正版账户令牌已刷新：{}", account.name))
     }
     fn refresh_account(&self, account: &Account) -> Result<()> {
         validate_client_id(&account.client_id)?;

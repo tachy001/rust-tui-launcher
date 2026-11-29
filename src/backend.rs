@@ -48,6 +48,23 @@ pub enum Message {
         project: String,
         versions: Vec<crate::modrinth::ModVersion>,
     },
+    ContentPackSearch {
+        instance: String,
+        kind: crate::content_pack_service::PackKind,
+        query: String,
+        result: crate::modrinth::SearchResult,
+    },
+    ModpackSearch {
+        query: String,
+        mc_version: Option<String>,
+        result: crate::modrinth::SearchResult,
+    },
+    DeviceCode {
+        verification_uri: String,
+        user_code: String,
+        expires_in: u64,
+    },
+    JavaRuntimes(Vec<crate::java::JavaRuntime>),
 }
 fn download_entry(entry: &Value, dest: &Path) -> Result<Download> {
     let sha1 = match entry.get("sha1") {
@@ -708,6 +725,11 @@ impl Backend {
         }
         self.control.check()?;
         let launch_started = std::time::SystemTime::now();
+        let started_epoch = launch_started
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        let run_timer = std::time::Instant::now();
         let output = fs::File::create(&log_path)?;
         let mut tail = crate::logs::LogTail::open(&log_path)?;
         let mut command = Command::new(&runtime.path);
@@ -732,7 +754,7 @@ impl Backend {
             log_path.display()
         ));
         let _ = self.tx.send(Message::Progress("游戏运行中".into(), 0, 0));
-        let status = match ProcessMonitor::new(&self.control).run(
+        let outcome = ProcessMonitor::new(&self.control).run(
             &mut child,
             &mut tail,
             |line| {
@@ -742,7 +764,15 @@ impl Backend {
                 ));
             },
             |warning| self.log(redact_token(&warning, &session.access_token)),
-        ).context("游戏监控未完成；若清理仍失败，目录锁将保留至启动器退出，请先确认游戏及其子进程已停止")? {
+        ).context("游戏监控未完成；若清理仍失败，目录锁将保留至启动器退出，请先确认游戏及其子进程已停止")?;
+        drop(child);
+        let _ = crate::instances::record_play_session(
+            &config,
+            id,
+            started_epoch,
+            run_timer.elapsed().as_secs(),
+        );
+        let status = match outcome {
             ProcessOutcome::Exited(status) => status,
             ProcessOutcome::Cancelled => bail!("游戏已由用户终止"),
         };

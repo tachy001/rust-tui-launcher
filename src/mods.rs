@@ -10,6 +10,7 @@ pub struct ModEntry {
     pub filename: String,
     pub enabled: bool,
     pub size: u64,
+    pub metadata: Option<crate::mod_metadata_service::ModMetadata>,
 }
 pub fn directory(config: &Config, id: &str) -> Result<PathBuf> {
     let dir = config.effective(id)?.instance_dir(id)?.join("mods");
@@ -39,6 +40,7 @@ pub fn list(config: &Config, id: &str) -> Result<Vec<ModEntry>> {
                 enabled: lower.ends_with(".jar"),
                 filename,
                 size: entry.metadata()?.len(),
+                metadata: crate::mod_metadata_service::inspect(&entry.path()),
             });
         }
     }

@@ -85,6 +85,7 @@ pub fn clip_str(text: &str, max_cols: usize) -> String {
 }
 
 /// Keep the input tail visible using terminal display columns, including CJK.
+#[cfg(test)]
 pub fn input_tail(text: &str, width: u16) -> String {
     let mut used = 0;
     let mut tail = Vec::new();
@@ -272,6 +273,21 @@ pub fn render_panel_toolbar(
     f.render_widget(Paragraph::new(left), bar);
     f.render_widget(Paragraph::new(divider(rule.width)), rule);
     rest
+}
+
+pub fn loader_badge_for(
+    kind: crate::instance_summary_service::LoaderKind,
+) -> (&'static str, Color) {
+    use crate::instance_summary_service::LoaderKind;
+    match kind {
+        LoaderKind::Vanilla => (crate::localization::tr("原版"), ACCENT),
+        LoaderKind::Fabric => ("Fabric", WARN),
+        LoaderKind::Quilt => ("Quilt", PURPLE),
+        LoaderKind::Forge => ("Forge", ORANGE),
+        LoaderKind::NeoForge => ("NeoForge", ORANGE),
+        LoaderKind::OptiFine => ("OptiFine", INFO),
+        LoaderKind::ForgeOptiFine => ("Forge+OF", ORANGE),
+    }
 }
 
 pub fn loader_badge(id: &str) -> (&'static str, Color) {
