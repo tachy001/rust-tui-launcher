@@ -1,7 +1,18 @@
 use serde_json::Value;
-use std::{fs, io::Read, path::Path};
+use std::{
+    collections::HashMap,
+    fs,
+    io::Read,
+    path::{Path, PathBuf},
+    sync::{Mutex, OnceLock},
+    time::SystemTime,
+};
 
 const MAX_METADATA_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_CACHE_ENTRIES: usize = 4096;
+
+type CacheKey = (u64, Option<SystemTime>, Option<ModMetadata>);
+static CACHE: OnceLock<Mutex<HashMap<PathBuf, CacheKey>>> = OnceLock::new();
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ModMetadata {
@@ -14,6 +25,27 @@ pub struct ModMetadata {
 }
 
 pub fn inspect(path: &Path) -> Option<ModMetadata> {
+    let meta = fs::metadata(path).ok()?;
+    let key = (meta.len(), meta.modified().ok());
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some((len, mtime, cached)) = guard.get(path) {
+            if *len == key.0 && *mtime == key.1 {
+                return cached.clone();
+            }
+        }
+    }
+    let parsed = inspect_uncached(path);
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() >= MAX_CACHE_ENTRIES {
+            guard.clear();
+        }
+        guard.insert(path.to_path_buf(), (key.0, key.1, parsed.clone()));
+    }
+    parsed
+}
+
+fn inspect_uncached(path: &Path) -> Option<ModMetadata> {
     let file = fs::File::open(path).ok()?;
     let mut archive = zip::ZipArchive::new(file).ok()?;
 
@@ -501,5 +533,24 @@ Line two
 
         let (_ws2, plain_zip) = write_zip(&[("readme.txt", b"hello")]);
         assert!(inspect(&plain_zip).is_none());
+    }
+
+    #[test]
+    fn cache_invalidates_when_jar_changes() {
+        let (_ws, jar) = write_zip(&[(
+            "fabric.mod.json",
+            br#"{"id":"alpha","name":"Alpha","version":"1.0.0"}"#,
+        )]);
+        assert_eq!(inspect(&jar).unwrap().version, "1.0.0");
+
+        let file = fs::File::create(&jar).unwrap();
+        let mut zip = zip::ZipWriter::new(file);
+        zip.start_file("fabric.mod.json", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(br#"{"id":"alpha","name":"Alpha","version":"2.0.0-beta.1"}"#)
+            .unwrap();
+        zip.finish().unwrap();
+
+        assert_eq!(inspect(&jar).unwrap().version, "2.0.0-beta.1");
     }
 }

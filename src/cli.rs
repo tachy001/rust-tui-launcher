@@ -27,10 +27,11 @@ const HELP: &str = "Rust TUI Launcher — Minecraft Java 终端启动器
   loader-versions <类型> <游戏版本>  列出 Fabric / Quilt / Forge / NeoForge 版本
   launch <实例>                启动，Ctrl+C 终止游戏
   show <实例>                  查看解析后的版本信息
-  diagnose <实例>              分析最近日志与崩溃报告，不启动游戏
+  diagnose <实例> [--export <ZIP路径>]  分析最近日志与崩溃报告，可导出脱敏诊断包
   world <实例> list            列出实例存档
   world <实例> backup <目录名> <ZIP路径>  备份世界，不覆盖已有 ZIP
   world <实例> import <ZIP路径> <新目录名>  导入世界，不覆盖现有世界
+  servers <实例> list|add|remove|ping  管理实例 servers.dat 并支持在线 SLP 测速
   java                         查找本机 Java
   java-install <主版本或实例>  安装 Mojang Java（如 8、17、21、25）
   import <mrpack或ZIP> [实例ID] 导入 Modrinth / CurseForge 整合包
@@ -60,7 +61,8 @@ const HELP: &str = "Rust TUI Launcher — Minecraft Java 终端启动器
   mods <实例> versions <项目>  列出兼容版本 ID
   mods <实例> download <项目> [版本ID]  安装项目与必需依赖
   mods <实例> updates          检查在线管理项目的更新
-  mods <实例> check            检查 Fabric 包内依赖范围，不启动游戏
+  mods <实例> update-all       批量更新全部可更新的在线管理 Mod
+  mods <实例> check            检查 Mod 冲突、加载器匹配与 Fabric 依赖
   resourcepacks <实例> list|add|toggle|remove|removed|restore|search|download  管理资源包
   shaderpacks <实例> list|add|toggle|remove|removed|restore|search|download    管理光影包
   account list                 列出账户
@@ -358,11 +360,73 @@ pub fn run(config: Config, raw: Vec<String>) -> Result<()> {
             return Ok(());
         }
         "diagnose" => {
+            if args.len() == 4 && args[2] == "--export" {
+                let out =
+                    crate::diagnostics::export_bundle(&config, &args[1], Path::new(&args[3]))?;
+                println!("诊断包已导出：{}", out.display());
+                return Ok(());
+            }
             exact(&args, 2)?;
             println!(
                 "{}",
                 crate::diagnostics::analyze(&config, &args[1], None)?.summary()
             );
+            return Ok(());
+        }
+        "servers" => {
+            let id = args.get(1).context("未指定实例")?;
+            let action = args.get(2).map(String::as_str).unwrap_or("list");
+            match action {
+                "list" => {
+                    exact(&args, 3)?;
+                    for (i, s) in crate::server_list_service::list(&config, id)?
+                        .into_iter()
+                        .enumerate()
+                    {
+                        println!("[{i}] {} · {}", s.name, s.ip);
+                    }
+                }
+                "add" => {
+                    exact(&args, 5)?;
+                    crate::server_list_service::add(&config, id, &args[3], &args[4])?;
+                    println!("已添加服务器：{} ({})", args[3], args[4]);
+                }
+                "remove" => {
+                    exact(&args, 4)?;
+                    let idx: usize = args[3].parse().context("服务器编号必须为非负整数")?;
+                    let removed = crate::server_list_service::remove(&config, id, idx)?;
+                    println!("已移除服务器：{} ({})", removed.name, removed.ip);
+                }
+                "ping" => {
+                    let target = if args.len() == 4 {
+                        if let Ok(idx) = args[3].parse::<usize>() {
+                            crate::server_list_service::list(&config, id)?
+                                .get(idx)
+                                .map(|s| s.ip.clone())
+                                .context("服务器编号超出范围")?
+                        } else {
+                            args[3].clone()
+                        }
+                    } else {
+                        exact(&args, 3)?;
+                        crate::server_list_service::list(&config, id)?
+                            .first()
+                            .map(|s| s.ip.clone())
+                            .context("servers.dat 为空")?
+                    };
+                    let status = crate::server_list_service::ping_server(&target)?;
+                    println!(
+                        "{} · {} ms · {}/{} · {} · {}",
+                        status.address,
+                        status.latency_ms,
+                        status.online_players,
+                        status.max_players,
+                        status.version_name,
+                        status.motd
+                    );
+                }
+                _ => bail!("用法：servers <实例> list | add <名称> <地址> | remove <编号> | ping [地址或编号]"),
+            }
             return Ok(());
         }
         "loader-versions" => {
@@ -533,7 +597,7 @@ pub fn run(config: Config, raw: Vec<String>) -> Result<()> {
             if !args.get(2).is_some_and(|action| {
                 matches!(
                     action.as_str(),
-                    "search" | "versions" | "download" | "updates"
+                    "search" | "versions" | "download" | "updates" | "update-all"
                 )
             }) =>
         {
@@ -584,18 +648,10 @@ pub fn run(config: Config, raw: Vec<String>) -> Result<()> {
                 }
                 "check" => {
                     exact(&args, 3)?;
-                    let target = crate::modrinth::target(&config, &args[1])?;
-                    if target.loader != "fabric" {
-                        bail!("当前包内依赖检查适用于 Fabric 实例");
-                    }
-                    let resolved = version::resolve(&config.root()?, &args[1])?;
-                    let builtins =
-                        crate::fabric_check::builtins(&resolved.meta, &target.minecraft, None);
-                    crate::fabric_check::audit(
-                        &crate::fabric_check::active_paths(&config, &args[1])?,
-                        &builtins,
-                    )?;
-                    println!("Fabric 包内依赖检查通过；Java 要求在启动前按实际运行时检查");
+                    println!(
+                        "{}",
+                        crate::mod_conflict_service::audit_instance(&config, &args[1])?
+                    );
                 }
                 "remove" => {
                     exact(&args, 4)?;
@@ -821,6 +877,10 @@ pub fn run(config: Config, raw: Vec<String>) -> Result<()> {
                         for hit in backend.mod_updates(&config, id)? {
                             println!("{} · {} · {}", hit.project_id, hit.title, hit.description);
                         }
+                    }
+                    Some("update-all") => {
+                        exact(&args, 3)?;
+                        println!("{}", backend.update_all_mods(&config, id)?);
                     }
                     _ => bail!("未知在线 Mod 命令"),
                 };

@@ -32,6 +32,56 @@ impl App {
         }
 
         // 1. Modal priority stack
+        if let Some((mut editor, mut sel)) = self.command_palette.take() {
+            let items = self.palette_items(&editor.text);
+            let count = items.len();
+            match key.code {
+                KeyCode::Esc => return false,
+                KeyCode::Up if count > 0 => {
+                    sel = (sel + count - 1) % count;
+                    self.command_palette = Some((editor, sel));
+                }
+                KeyCode::Down if count > 0 => {
+                    sel = (sel + 1) % count;
+                    self.command_palette = Some((editor, sel));
+                }
+                KeyCode::Enter => {
+                    if let Some((_, action)) = items.get(sel.min(count.saturating_sub(1))).cloned()
+                    {
+                        self.execute_palette_item(action);
+                    }
+                }
+                _ => {
+                    if editor.handle_key(key.code, key.modifiers) {
+                        sel = 0;
+                    }
+                    self.command_palette = Some((editor, sel));
+                }
+            }
+            return false;
+        }
+
+        if let Some((sel, scope)) = self.jvm_preset_picker.take() {
+            let count = crate::jvm_preset_service::PRESETS.len();
+            match key.code {
+                KeyCode::Esc | KeyCode::Char('q') => return false,
+                KeyCode::Up | KeyCode::Char('k') => {
+                    self.jvm_preset_picker = Some(((sel + count - 1) % count, scope));
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    self.jvm_preset_picker = Some(((sel + 1) % count, scope));
+                }
+                KeyCode::Enter => {
+                    let args = crate::jvm_preset_service::PRESETS[sel].args;
+                    if let Err(err) = self.save_setting(scope.as_deref(), 5, args) {
+                        self.log(format!("{err:#}"));
+                    }
+                }
+                _ => self.jvm_preset_picker = Some((sel, scope)),
+            }
+            return false;
+        }
+
         if let Some(selected) = self.language_picker {
             let count = crate::localization::UiLanguage::ALL.len() + 1;
             match key.code {
@@ -318,6 +368,16 @@ impl App {
                 self.task_popup = true;
                 return false;
             }
+            KeyCode::Char('p') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                self.command_palette =
+                    Some((Editor::new(EditKind::CommandPalette, String::new()), 0));
+                return false;
+            }
+            KeyCode::Char(':') => {
+                self.command_palette =
+                    Some((Editor::new(EditKind::CommandPalette, String::new()), 0));
+                return false;
+            }
             KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                 if self.task.is_none() {
                     return true;
@@ -501,7 +561,7 @@ impl App {
                 KeyCode::F(2) => self.trigger_overview_action(5),
                 KeyCode::Char('t') => self.trigger_overview_action(6),
                 KeyCode::Char('e') => self.trigger_overview_action(7),
-                KeyCode::Delete => self.trigger_overview_action(9),
+                KeyCode::Delete => self.trigger_overview_action(10),
                 KeyCode::Char('f') => self.install_loader_shortcut(Loader::Fabric, false),
                 KeyCode::Char('u') => self.install_loader_shortcut(Loader::Quilt, false),
                 KeyCode::Char('h') => {
@@ -671,7 +731,18 @@ impl App {
                     KeyCode::Char('v') if self.mod_search.is_some() && self.task.is_none() => {
                         self.load_mod_versions();
                     }
-                    KeyCode::Char('u') if self.task.is_none() => self.check_mod_updates(),
+                    KeyCode::Char('u') if self.task.is_none() => {
+                        if self.mod_updates_only && self.mod_search.is_some() {
+                            if let Some(id) = self.active_instance() {
+                                let config = self.config.clone();
+                                self.work(super::state::WorkKind::Download, move |b| {
+                                    b.update_all_mods(&config, &id)
+                                });
+                            }
+                        } else {
+                            self.check_mod_updates();
+                        }
+                    }
                     KeyCode::Char('l') => {
                         self.mod_search = None;
                         self.mod_versions = None;
@@ -896,6 +967,84 @@ impl App {
                     }
                     KeyCode::Char('i') if self.task.is_none() => {
                         self.editor = Some(Editor::new(EditKind::ImportWorldZip, String::new()));
+                    }
+                    _ => {}
+                }
+            }
+            WorkbenchTab::Servers => {
+                if move_cursor(&mut self.server_sel, self.server_list.len(), key.code) {
+                    return;
+                }
+                match key.code {
+                    KeyCode::Char(' ') | KeyCode::Char('p') if self.task.is_none() => {
+                        if let (Some(id), Some(entry)) = (
+                            self.active_instance(),
+                            self.server_list.get(self.server_sel).cloned(),
+                        ) {
+                            self.launch_server_quickplay(id, entry.ip);
+                        }
+                    }
+                    KeyCode::Enter | KeyCode::Char('t') if self.task.is_none() => {
+                        self.ping_selected_server();
+                    }
+                    KeyCode::Char('a') if self.task.is_none() => {
+                        self.editing_server_idx = None;
+                        self.editor = Some(Editor::new(EditKind::ServerName, String::new()));
+                    }
+                    KeyCode::Char('e') | KeyCode::F(2) if self.task.is_none() => {
+                        if let Some(entry) = self.server_list.get(self.server_sel) {
+                            self.editing_server_idx = Some(self.server_sel);
+                            self.editor =
+                                Some(Editor::new(EditKind::ServerName, entry.name.clone()));
+                        }
+                    }
+                    KeyCode::Delete if self.task.is_none() => {
+                        if let Some(id) = self.active_instance() {
+                            let res = crate::server_list_service::remove(
+                                &self.config,
+                                &id,
+                                self.server_sel,
+                            )
+                            .map(|e| tformat!("已移除服务器：{}", e.name));
+                            self.report(res);
+                            self.sync_managed_data();
+                        }
+                    }
+                    KeyCode::Char('q') if self.task.is_none() => {
+                        if let (Some(id), Some(entry)) = (
+                            self.active_instance(),
+                            self.server_list.get(self.server_sel).cloned(),
+                        ) {
+                            if let Err(e) = self.save_setting(Some(&id), 14, &entry.ip) {
+                                self.log(format!("{e:#}"));
+                            }
+                        }
+                    }
+                    KeyCode::Char('J') if self.task.is_none() => {
+                        if let Some(id) = self.active_instance() {
+                            if let Ok(next) = crate::server_list_service::move_entry(
+                                &self.config,
+                                &id,
+                                self.server_sel,
+                                1,
+                            ) {
+                                self.server_sel = next;
+                                self.sync_managed_data();
+                            }
+                        }
+                    }
+                    KeyCode::Char('K') if self.task.is_none() => {
+                        if let Some(id) = self.active_instance() {
+                            if let Ok(next) = crate::server_list_service::move_entry(
+                                &self.config,
+                                &id,
+                                self.server_sel,
+                                -1,
+                            ) {
+                                self.server_sel = next;
+                                self.sync_managed_data();
+                            }
+                        }
                     }
                     _ => {}
                 }
@@ -1128,6 +1277,8 @@ impl App {
 
     pub(super) fn has_active_modal(&self) -> bool {
         self.language_picker.is_some()
+            || self.command_palette.is_some()
+            || self.jvm_preset_picker.is_some()
             || self.java_picker.is_some()
             || self.confirm.is_some()
             || self.help
@@ -1304,6 +1455,12 @@ impl App {
             } else {
                 self.language_picker = Some(idx);
             }
+        } else if let Some((sel, _)) = &mut self.jvm_preset_picker {
+            if *sel == idx {
+                let _ = self.key(event::KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+            } else {
+                *sel = idx;
+            }
         } else if let Some(picker) = &mut self.java_picker {
             if picker.selected == idx {
                 let _ = self.key(event::KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
@@ -1339,6 +1496,7 @@ impl App {
                 WorkbenchTab::Mods => replace_eq(&mut self.mod_sel, idx),
                 WorkbenchTab::Packs => replace_eq(&mut self.pack_sel, idx),
                 WorkbenchTab::Worlds => replace_eq(&mut self.world_sel, idx),
+                WorkbenchTab::Servers => replace_eq(&mut self.server_sel, idx),
                 WorkbenchTab::Loaders => replace_eq(&mut self.wb_loader_sel, idx),
             },
             (PrimaryPage::Downloads, PaneFocus::Left) => replace_eq(&mut self.remote_sel, idx),

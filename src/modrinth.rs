@@ -379,6 +379,30 @@ impl Backend {
         }
         Ok(result)
     }
+    pub fn update_all_mods(&self, config: &Config, id: &str) -> Result<String> {
+        let updates = self.mod_updates(config, id)?;
+        if updates.is_empty() {
+            return Ok("所有在线管理 Mod 均已是最新版本".into());
+        }
+        let mut updated = 0usize;
+        let mut failed = Vec::new();
+        for hit in updates {
+            self.control.check()?;
+            match self.install_mod(config, id, &hit.project_id, None) {
+                Ok(_) => updated += 1,
+                Err(err) => failed.push(format!("{}: {err:#}", hit.project_id)),
+            }
+        }
+        if failed.is_empty() {
+            Ok(tformat!("已批量更新 {updated} 个 Mod", updated = updated))
+        } else {
+            Ok(tformat!(
+                "已更新 {updated} 个 Mod，{} 个失败：\n{}",
+                failed.len(),
+                failed.join("\n")
+            ))
+        }
+    }
     pub fn install_mod(
         &self,
         config: &Config,

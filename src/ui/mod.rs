@@ -77,6 +77,10 @@ pub(in crate::ui) struct App {
     pub pack_query: String,
     pub world_list: Vec<WorldSummary>,
     pub world_sel: usize,
+    pub server_list: Vec<crate::server_list_service::ServerEntry>,
+    pub server_sel: usize,
+    pub pending_server_name: Option<String>,
+    pub editing_server_idx: Option<usize>,
     pub pending_world_zip: Option<PathBuf>,
     pub pending_pack_path: Option<(PathBuf, crate::pack::PackSummary)>,
     pub pending_online_pack: Option<String>,
@@ -126,6 +130,8 @@ pub(in crate::ui) struct App {
     pub pending_java_scope: Option<String>,
     pub device_code: Option<DeviceCodeModal>,
     pub modpack_browser: Option<ModpackBrowser>,
+    pub jvm_preset_picker: Option<(usize, Option<String>)>,
+    pub command_palette: Option<(Editor, usize)>,
     pub language_picker: Option<usize>,
     pub confirm: Option<ConfirmModal>,
     pub help: bool,
@@ -190,6 +196,10 @@ impl App {
             pack_query: String::new(),
             world_list: Vec::new(),
             world_sel: 0,
+            server_list: Vec::new(),
+            server_sel: 0,
+            pending_server_name: None,
+            editing_server_idx: None,
             pending_world_zip: None,
             pending_pack_path: None,
             pending_online_pack: None,
@@ -229,6 +239,8 @@ impl App {
             pending_java_scope: None,
             device_code: None,
             modpack_browser: None,
+            jvm_preset_picker: None,
+            command_palette: None,
             language_picker: None,
             confirm: None,
             help: false,
@@ -338,6 +350,7 @@ impl App {
         self.mod_list.clear();
         self.pack_list.clear();
         self.world_list.clear();
+        self.server_list.clear();
         let Some(id) = self.managed_instance.clone() else {
             return;
         };
@@ -353,9 +366,15 @@ impl App {
         if let Ok(worlds) = crate::worlds::list_summaries(&self.config, &id) {
             self.world_list = worlds;
         }
+        if let Ok(servers) = crate::server_list_service::list(&self.config, &id) {
+            self.server_list = servers;
+        }
         self.mod_sel = self.mod_sel.min(self.mod_item_count().saturating_sub(1));
         self.pack_sel = self.pack_sel.min(self.pack_item_count().saturating_sub(1));
         self.world_sel = self.world_sel.min(self.world_list.len().saturating_sub(1));
+        self.server_sel = self
+            .server_sel
+            .min(self.server_list.len().saturating_sub(1));
     }
 
     pub(super) fn local_visible(&self) -> Vec<&String> {
@@ -1095,5 +1114,26 @@ mod tests {
         app.log("beta error");
         app.log_query = "beta".into();
         assert_eq!(app.filtered_logs().len(), 1);
+
+        // 5. Command Palette & JVM Preset Picker
+        app.key(KeyEvent::new(KeyCode::Char(':'), KeyModifiers::NONE));
+        assert!(app.command_palette.is_some());
+        let frame = terminal.draw(|f| draw(f, &app)).unwrap();
+        let text: String = frame.buffer.content.iter().map(|c| c.symbol()).collect();
+        assert!(text.contains("Ctrl+P"));
+        app.key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(app.command_palette.is_none());
+
+        app.switch_page(PrimaryPage::Play);
+        app.focus = PaneFocus::Right;
+        app.wb_tab = WorkbenchTab::Servers;
+        terminal.draw(|f| draw(f, &app)).unwrap();
+
+        app.jvm_preset_picker = Some((1, None));
+        let frame = terminal.draw(|f| draw(f, &app)).unwrap();
+        let text: String = frame.buffer.content.iter().map(|c| c.symbol()).collect();
+        assert!(text.contains("Aikar"));
+        app.key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(app.jvm_preset_picker.is_none());
     }
 }

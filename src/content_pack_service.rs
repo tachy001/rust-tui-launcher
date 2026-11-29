@@ -10,12 +10,18 @@ use crate::{
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
 use std::{
+    collections::HashMap,
     fs,
     io::Read,
     path::{Path, PathBuf},
+    sync::{Mutex, OnceLock},
+    time::SystemTime,
 };
 
 const MAX_PACK_MCMETA_BYTES: u64 = 512 * 1024;
+const MAX_MCMETA_CACHE: usize = 4096;
+type McmetaCacheEntry = (u64, Option<SystemTime>, (Option<u64>, String));
+static MCMETA_CACHE: OnceLock<Mutex<HashMap<PathBuf, McmetaCacheEntry>>> = OnceLock::new();
 const API: &str = "https://api.modrinth.com/v2";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -147,6 +153,29 @@ fn parse_pack_mcmeta(bytes: &[u8]) -> (Option<u64>, String) {
 }
 
 fn read_zip_mcmeta(path: &Path) -> (Option<u64>, String) {
+    let Ok(meta) = fs::metadata(path) else {
+        return (None, String::new());
+    };
+    let key = (meta.len(), meta.modified().ok());
+    let cache = MCMETA_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some((len, mtime, cached)) = guard.get(path) {
+            if *len == key.0 && *mtime == key.1 {
+                return cached.clone();
+            }
+        }
+    }
+    let parsed = read_zip_mcmeta_uncached(path);
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() >= MAX_MCMETA_CACHE {
+            guard.clear();
+        }
+        guard.insert(path.to_path_buf(), (key.0, key.1, parsed.clone()));
+    }
+    parsed
+}
+
+fn read_zip_mcmeta_uncached(path: &Path) -> (Option<u64>, String) {
     let Ok(file) = fs::File::open(path) else {
         return (None, String::new());
     };

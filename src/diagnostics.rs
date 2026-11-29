@@ -11,6 +11,7 @@ pub struct Diagnosis {
     pub sources: Vec<PathBuf>,
     pub findings: Vec<(&'static str, &'static str)>,
     pub warnings: Vec<String>,
+    pub exceptions: Vec<String>,
 }
 impl Diagnosis {
     pub fn summary(&self) -> String {
@@ -22,6 +23,9 @@ impl Diagnosis {
         }
         for (title, advice) in &self.findings {
             lines.push(format!("{title}：{advice}"));
+        }
+        for exc in &self.exceptions {
+            lines.push(format!("异常摘要：{exc}"));
         }
         lines.extend(
             self.warnings
@@ -157,6 +161,7 @@ impl DiagnosticAnalyzer<'_> {
             sources: vec![],
             findings: vec![],
             warnings: vec![],
+            exceptions: vec![],
         };
         let mut candidates = vec![dir.join("tui-mc-game.log")];
         let logs = dir.join("logs");
@@ -205,10 +210,125 @@ impl DiagnosticAnalyzer<'_> {
                     result.findings.push(finding);
                 }
             }
+            for exc in extract_exceptions(&text) {
+                if result.exceptions.len() < 5 && !result.exceptions.contains(&exc) {
+                    result.exceptions.push(exc);
+                }
+            }
             result.sources.push(path);
         }
         Ok(result)
     }
+}
+
+fn extract_exceptions(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.len() > 240 || trimmed.is_empty() {
+            continue;
+        }
+        let is_exc = (trimmed.contains("Exception:") || trimmed.contains("Error:"))
+            && (trimmed.contains("java.lang.")
+                || trimmed.contains("org.spongepowered.")
+                || trimmed.contains("net.fabricmc.")
+                || trimmed.contains("cpw.mods.")
+                || trimmed.contains("net.neoforged."));
+        if is_exc && !out.iter().any(|s| s == trimmed) {
+            out.push(trimmed.to_owned());
+            if out.len() >= 5 {
+                break;
+            }
+        }
+    }
+    out
+}
+
+fn redact_sensitive(text: &str) -> String {
+    let mut out = text.to_owned();
+    if let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
+        let home_str = home.to_string_lossy();
+        if !home_str.is_empty() {
+            out = out.replace(home_str.as_ref(), "~");
+        }
+    }
+    let mut redacted = String::with_capacity(out.len());
+    let mut rest = out.as_str();
+    while let Some(pos) = rest.find("--accessToken ") {
+        redacted.push_str(&rest[..pos + "--accessToken ".len()]);
+        redacted.push_str("[REDACTED]");
+        let after = &rest[pos + "--accessToken ".len()..];
+        let end = after
+            .find(|c: char| c.is_whitespace())
+            .unwrap_or(after.len());
+        rest = &after[end..];
+    }
+    redacted.push_str(rest);
+    redacted
+}
+
+pub fn export_bundle(config: &Config, id: &str, output: &Path) -> Result<PathBuf> {
+    use std::io::Write;
+    let effective = config.effective(id)?;
+    let dir = effective.instance_dir(id)?;
+    let diagnosis = analyze_dir(&dir, None)?;
+    if let Some(parent) = output.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent)?;
+    }
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(output)?;
+    let mut zip = zip::ZipWriter::new(file);
+    let opts = zip::write::SimpleFileOptions::default();
+
+    zip.start_file("diagnosis.txt", opts)?;
+    zip.write_all(redact_sensitive(&diagnosis.summary()).as_bytes())?;
+
+    let mod_list: Vec<_> = crate::mods::list(config, id)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|m| {
+            serde_json::json!({
+                "filename": m.filename,
+                "enabled": m.enabled,
+                "size": m.size,
+                "id": m.metadata.as_ref().map(|x| x.id.as_str()),
+                "version": m.metadata.as_ref().map(|x| x.version.as_str()),
+                "loader": m.metadata.as_ref().map(|x| x.loader.as_str()),
+            })
+        })
+        .collect();
+    let info = serde_json::json!({
+        "instance": id,
+        "java": effective.java,
+        "memory_mb": effective.memory_mb,
+        "auto_memory": effective.auto_memory,
+        "isolated": effective.isolated,
+        "mods": mod_list,
+    });
+    zip.start_file("instance-info.json", opts)?;
+    zip.write_all(serde_json::to_string_pretty(&info)?.as_bytes())?;
+
+    for (name, path) in [
+        ("tui-mc-game.log", dir.join("tui-mc-game.log")),
+        ("latest.log", dir.join("logs/latest.log")),
+    ] {
+        if eligible(&path, None) {
+            if let Ok(text) = sample(&path) {
+                zip.start_file(name, opts)?;
+                zip.write_all(redact_sensitive(&text).as_bytes())?;
+            }
+        }
+    }
+    if let Ok(Some(crash)) = newest(&dir.join("crash-reports"), "crash-", ".txt", None) {
+        if let Ok(text) = sample(&crash) {
+            zip.start_file("crash-report.txt", opts)?;
+            zip.write_all(redact_sensitive(&text).as_bytes())?;
+        }
+    }
+    zip.finish()?;
+    Ok(output.to_path_buf())
 }
 
 #[cfg(test)]

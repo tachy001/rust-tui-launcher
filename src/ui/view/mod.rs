@@ -415,6 +415,13 @@ fn context_hints(app: &App) -> Vec<(&'static str, &'static str)> {
                 ("I", tr("导入世界")),
                 ("Q", tr("设为默认")),
             ],
+            WorkbenchTab::Servers => vec![
+                ("Space", tr("直连")),
+                ("Enter", tr("测速")),
+                ("A", tr("添加")),
+                ("E", tr("编辑")),
+                ("Q", tr("默认")),
+            ],
             WorkbenchTab::Loaders => vec![
                 ("Enter", tr("选择版本")),
                 ("←→", tr("子页")),

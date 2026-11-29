@@ -58,6 +58,113 @@ fn register_modal_footer_hits(
 }
 
 pub(super) fn draw_modals(f: &mut Frame, app: &App, area: Rect) {
+    if let Some((sel, _)) = &app.jvm_preset_picker {
+        let inner = render_modal(
+            f,
+            area,
+            (82, 16),
+            tr("选择 JVM 优化预设"),
+            INFO,
+            Some(modal_footer(&[
+                ("↑↓", tr("选择")),
+                ("Enter", tr("应用")),
+                ("Esc", tr("取消")),
+            ])),
+        );
+        let w = inner.width.saturating_sub(3) as usize;
+        let items: Vec<ListItem> = crate::jvm_preset_service::PRESETS
+            .iter()
+            .map(|p| {
+                ListItem::new(vec![
+                    Line::styled(format!("{} (Java {}+)", tr(p.name), p.min_java), bold(TEXT)),
+                    Line::styled(
+                        format!("  {}", clip_str(tr(p.summary), w.saturating_sub(2))),
+                        fg(MUTED),
+                    ),
+                ])
+            })
+            .collect();
+        let count = items.len();
+        let mut state = ListState::default().with_selected(Some(*sel));
+        f.render_stateful_widget(
+            List::new(items)
+                .highlight_style(row_highlight(true))
+                .highlight_symbol("▸ "),
+            inner,
+            &mut state,
+        );
+        app.hits.borrow_mut().push((
+            inner,
+            HitTarget::ModalItem {
+                offset: state.offset(),
+                count,
+            },
+        ));
+        register_modal_footer_hits(
+            app,
+            area,
+            (82, 16),
+            &[("Esc", tr("取消"), ModalAction::CloseModal)],
+        );
+    }
+
+    if let Some((editor, sel)) = &app.command_palette {
+        let inner = render_modal(
+            f,
+            area,
+            (78, 20),
+            tr("命令面板 (Ctrl+P)"),
+            ACCENT,
+            Some(modal_footer(&[
+                ("↑↓", tr("选择")),
+                ("Enter", tr("执行")),
+                ("Esc", tr("关闭")),
+            ])),
+        );
+        let [box_r, list_r] =
+            Layout::vertical([Constraint::Length(3), Constraint::Min(3)]).areas(inner);
+        let field_block = Block::default()
+            .borders(Borders::ALL)
+            .border_type(BorderType::Rounded)
+            .border_style(fg(ACCENT))
+            .style(Style::default().bg(CANVAS_BG));
+        let field_in = field_block.inner(box_r);
+        let (visible, cursor_col) = editor.visible_window(field_in.width.saturating_sub(3), false);
+        f.render_widget(
+            Paragraph::new(Line::from(vec![
+                Span::styled(" ▸ ", bold(ACCENT)),
+                Span::styled(visible, fg(TEXT)),
+            ]))
+            .block(field_block),
+            box_r,
+        );
+        if field_in.height > 0 {
+            f.set_cursor_position((field_in.x + 3 + cursor_col, field_in.y));
+        }
+
+        let items: Vec<ListItem> = app
+            .palette_items(&editor.text)
+            .into_iter()
+            .map(|(label, _)| ListItem::new(Line::styled(label, fg(TEXT))))
+            .collect();
+        let count = items.len();
+        let mut state =
+            ListState::default().with_selected((count > 0).then_some((*sel).min(count - 1)));
+        f.render_stateful_widget(
+            List::new(items)
+                .highlight_style(row_highlight(true))
+                .highlight_symbol("▸ "),
+            list_r,
+            &mut state,
+        );
+        register_modal_footer_hits(
+            app,
+            area,
+            (78, 20),
+            &[("Esc", tr("关闭"), ModalAction::CloseModal)],
+        );
+    }
+
     if let Some(browser) = &app.modpack_browser {
         let mc_tag = browser
             .mc_version
@@ -679,6 +786,19 @@ fn draw_editor_modal(f: &mut Frame, app: &App, area: Rect, editor: &Editor) {
             tr("输入关键词实时过滤日志行 · Ctrl+U 清空").into(),
         ),
         EditKind::ExportLogs => (tr("导出任务日志").into(), tr("输入输出文本文件路径").into()),
+        EditKind::ServerName => (
+            tr("服务器名称 (1/2)").into(),
+            tr("输入服务器在列表中的显示名称").into(),
+        ),
+        EditKind::ServerAddress => (
+            tr("服务器地址 (2/2)").into(),
+            tr("输入主机名或 IP[:端口]，如 mc.hypixel.net").into(),
+        ),
+        EditKind::ExportDiagnosis => (
+            tr("导出诊断包").into(),
+            tr("输入输出 .zip 路径（自动脱敏敏感路径与令牌）").into(),
+        ),
+        EditKind::CommandPalette => (tr("命令面板").into(), String::new()),
     };
 
     let inner = render_modal(

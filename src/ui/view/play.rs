@@ -304,6 +304,7 @@ fn draw_workbench_pane(f: &mut Frame, app: &App, area: Rect, focused: bool) {
         WorkbenchTab::Mods => draw_wb_mods(f, app, &id, content_area, focused),
         WorkbenchTab::Packs => draw_wb_packs(f, app, content_area, focused),
         WorkbenchTab::Worlds => draw_wb_worlds(f, app, content_area, focused),
+        WorkbenchTab::Servers => draw_wb_servers(f, app, content_area, focused),
         WorkbenchTab::Loaders => draw_wb_loaders(f, app, &id, content_area, focused),
     }
 }
@@ -440,6 +441,9 @@ fn draw_workbench_subtabs(f: &mut Frame, app: &App, area: Rect) {
             WorkbenchTab::Worlds if !app.world_list.is_empty() => {
                 format!(" {} ({}) ", tr(tab.label()), app.world_list.len())
             }
+            WorkbenchTab::Servers if !app.server_list.is_empty() => {
+                format!(" {} ({}) ", tr(tab.label()), app.server_list.len())
+            }
             _ => format!(" {} ", tr(tab.label())),
         };
         let w = display_width(&label) as u16;
@@ -473,7 +477,7 @@ fn draw_wb_overview(f: &mut Frame, app: &App, area: Rect, focused: bool) {
         .map(|(idx, (icon, title, desc))| {
             let title_color = match idx {
                 0 => ACCENT,
-                9 => DANGER,
+                10 => DANGER,
                 _ => TEXT,
             };
             let left = format!("{icon} {}", tr(title));
@@ -1013,6 +1017,77 @@ fn draw_wb_worlds(f: &mut Frame, app: &App, area: Rect, focused: bool) {
             area: body,
             pane: PaneFocus::Right,
             selected: app.world_sel,
+            row_height: 2,
+            focused,
+            empty: &empty,
+        },
+        items,
+    );
+}
+
+fn draw_wb_servers(f: &mut Frame, app: &App, area: Rect, focused: bool) {
+    let body = render_panel_toolbar(
+        f,
+        area,
+        Line::styled(
+            tformat!("共 {} 个服务器记录", app.server_list.len()),
+            fg(SUBTEXT),
+        ),
+        Some(Line::styled(
+            tr("Space 直连 · Enter 测速 · A 添加 · E 编辑 · Q 默认"),
+            fg(ACCENT),
+        )),
+    );
+    let w = body.width.saturating_sub(3) as usize;
+    let default_server = app
+        .active_instance()
+        .and_then(|id| app.config.effective(&id).ok())
+        .map(|cfg| cfg.server)
+        .unwrap_or_default();
+    let items = app
+        .server_list
+        .iter()
+        .map(|entry| {
+            let is_default = !default_server.is_empty() && default_server == entry.ip;
+            let action = if is_default {
+                format!("★ [{}]", tr("默认直连"))
+            } else {
+                format!("[{}]", tr("Enter 测速"))
+            };
+            let name_budget = w.saturating_sub(display_width(&action) + 5);
+            let clipped = clip_str(&entry.name, name_budget);
+            let gap = w.saturating_sub(2 + display_width(&clipped) + display_width(&action));
+            let addr_display = if entry.hide_address {
+                "***".to_owned()
+            } else {
+                entry.ip.clone()
+            };
+            ListItem::new(vec![
+                Line::from(vec![
+                    Span::styled("◈ ", fg(INFO)),
+                    Span::styled(clipped, bold(TEXT)),
+                    Span::raw(" ".repeat(gap)),
+                    Span::styled(action, fg(if is_default { ACCENT } else { MUTED })),
+                ]),
+                Line::styled(clip_str(&format!("  {addr_display}"), w), fg(DIM)),
+            ])
+        })
+        .collect();
+
+    let empty = [
+        Line::styled(format!(" {}", tr("暂无服务器记录。")), bold(TEXT)),
+        Line::styled(
+            format!(" {}", tr("按 A 添加服务器到当前实例的 servers.dat。")),
+            fg(MUTED),
+        ),
+    ];
+    render_selectable_list(
+        f,
+        app,
+        SelectList {
+            area: body,
+            pane: PaneFocus::Right,
+            selected: app.server_sel,
             row_height: 2,
             focused,
             empty: &empty,

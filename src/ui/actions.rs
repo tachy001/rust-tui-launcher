@@ -135,6 +135,44 @@ impl App {
         });
     }
 
+    pub(super) fn launch_server_quickplay(&mut self, id: String, ip: String) {
+        if self.task.is_some() {
+            self.log(tr("请等待当前任务完成"));
+            return;
+        }
+        let mut config = self.config.clone();
+        let entry = config.instances.entry(id.clone()).or_default();
+        entry.server = Some(ip);
+        entry.quick_play_world = Some(String::new());
+        if let Err(e) = config.validate() {
+            self.log(format!("{e:#}"));
+            return;
+        }
+        self.work(WorkKind::Game, move |b| {
+            b.launch(&config, &id)?;
+            Ok("游戏已退出".into())
+        });
+    }
+
+    pub(super) fn ping_selected_server(&mut self) {
+        let Some(entry) = self.server_list.get(self.server_sel).cloned() else {
+            return;
+        };
+        self.work(WorkKind::Other, move |_| {
+            let status = crate::server_list_service::ping_server(&entry.ip)?;
+            Ok(format!(
+                "{} ({})\n延迟：{} ms\n版本：{}\n在线：{}/{}\nMOTD：{}",
+                entry.name,
+                status.address,
+                status.latency_ms,
+                status.version_name,
+                status.online_players,
+                status.max_players,
+                status.motd
+            ))
+        });
+    }
+
     pub(super) fn trigger_overview_action(&mut self, index: usize) {
         let Some(id) = self.active_instance() else {
             self.log(tr("请先在实例列表选择一个已安装实例"));
@@ -212,6 +250,13 @@ impl App {
                 Err(e) => self.log(format!("{e:#}")),
             },
             9 => {
+                self.editor_instance = Some(id.clone());
+                self.editor = Some(Editor::new(
+                    EditKind::ExportDiagnosis,
+                    format!("{id}-diagnosis.zip"),
+                ));
+            }
+            10 => {
                 self.confirm = Some(ConfirmModal::RemoveInstance(id));
             }
             _ => {}
@@ -336,6 +381,10 @@ impl App {
             return;
         }
         if quick_cycle {
+            if index == 5 {
+                self.jvm_preset_picker = Some((0, scope));
+                return;
+            }
             if index == 11 && scope.is_none() {
                 let next = if current == "official" {
                     "bmclapi"
@@ -627,21 +676,7 @@ impl App {
         let Some(id) = self.active_instance() else {
             return;
         };
-        let res = (|| -> Result<String> {
-            let target = crate::modrinth::target(&self.config, &id)?;
-            if target.loader != "fabric" {
-                bail!("当前包内依赖检查适用于 Fabric 实例");
-            }
-            let resolved = version::resolve(&self.config.root()?, &id)?;
-            let builtins = crate::fabric_check::builtins(&resolved.meta, &target.minecraft, None);
-            let paths = crate::fabric_check::active_paths(&self.config, &id)?;
-            crate::fabric_check::audit(&paths, &builtins)?;
-            Ok(tformat!(
-                "Fabric 包内依赖检查通过（共检查 {} 个启用 Mod）",
-                paths.len()
-            ))
-        })();
-        match res {
+        match crate::mod_conflict_service::audit_instance(&self.config, &id) {
             Ok(msg) => {
                 self.log(&msg);
                 self.task_result = Some((tr("依赖检查通过").into(), msg));
@@ -1054,6 +1089,51 @@ impl App {
                     self.log(tformat!("日志已导出：{}", path.display()));
                 })
             }
+            EditKind::ServerName => {
+                let name = editor.text.trim().to_owned();
+                if name.is_empty() {
+                    Err(anyhow::anyhow!("服务器名称不能为空"))
+                } else {
+                    let initial_ip = self
+                        .editing_server_idx
+                        .and_then(|idx| self.server_list.get(idx))
+                        .map(|s| s.ip.clone())
+                        .unwrap_or_default();
+                    self.pending_server_name = Some(name);
+                    self.editor = Some(Editor::new(EditKind::ServerAddress, initial_ip));
+                    Ok(())
+                }
+            }
+            EditKind::ServerAddress => {
+                if let (Some(id), Some(name)) =
+                    (self.active_instance(), self.pending_server_name.take())
+                {
+                    let ip = editor.text.trim().to_owned();
+                    let res = if let Some(idx) = self.editing_server_idx.take() {
+                        crate::server_list_service::update(&self.config, &id, idx, &name, &ip)
+                    } else {
+                        crate::server_list_service::add(&self.config, &id, &name, &ip)
+                    };
+                    if res.is_ok() {
+                        self.sync_managed_data();
+                        self.log(tformat!("已保存服务器：{name}", name = name));
+                    }
+                    res
+                } else {
+                    Ok(())
+                }
+            }
+            EditKind::ExportDiagnosis => {
+                if let Some(id) = self.editor_instance.clone() {
+                    let path = PathBuf::from(editor.text.trim().trim_matches('"'));
+                    crate::diagnostics::export_bundle(&self.config, &id, &path).map(|out| {
+                        self.log(tformat!("诊断包已导出：{}", out.display()));
+                    })
+                } else {
+                    Err(anyhow::anyhow!("未选择实例"))
+                }
+            }
+            EditKind::CommandPalette => Ok(()),
         };
 
         if let Err(e) = result {
@@ -1080,6 +1160,101 @@ impl App {
                     self.log(tr("账户已切换"));
                 }
                 _ => {}
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(super) enum PaletteAction {
+    SwitchPage(PrimaryPage),
+    SwitchTab(super::state::WorkbenchTab),
+    FetchCatalog,
+    SearchModpacks,
+    DetectJava,
+    ClearCache,
+    RunDiagnostics,
+    DeviceLogin,
+    OpenLanguagePicker,
+    LaunchInstance(String),
+    ManageInstance(String),
+}
+
+impl App {
+    pub(super) fn palette_items(&self, query: &str) -> Vec<(String, PaletteAction)> {
+        let q = query.trim().to_lowercase();
+        let mut items = Vec::new();
+        for page in PrimaryPage::ALL {
+            items.push((
+                format!("{}: {}", tr("切换页面"), tr(page.label())),
+                PaletteAction::SwitchPage(page),
+            ));
+        }
+        if self.active_instance().is_some() {
+            for tab in super::state::WorkbenchTab::ALL {
+                items.push((
+                    format!("{}: {}", tr("实例工作台"), tr(tab.label())),
+                    PaletteAction::SwitchTab(tab),
+                ));
+            }
+        }
+        items.push((tr("获取官方版本目录").into(), PaletteAction::FetchCatalog));
+        items.push((
+            tr("在线搜索 Modrinth 整合包").into(),
+            PaletteAction::SearchModpacks,
+        ));
+        items.push((tr("扫描并选择本机 Java").into(), PaletteAction::DetectJava));
+        items.push((tr("清理公开元数据缓存").into(), PaletteAction::ClearCache));
+        items.push((
+            tr("运行启动器与环境体检").into(),
+            PaletteAction::RunDiagnostics,
+        ));
+        items.push((tr("微软设备码登录").into(), PaletteAction::DeviceLogin));
+        items.push((tr("切换界面语言").into(), PaletteAction::OpenLanguagePicker));
+        for id in &self.local {
+            let name = self.names.get(id).cloned().unwrap_or_else(|| id.clone());
+            items.push((
+                format!("{}: {name}", tr("启动实例")),
+                PaletteAction::LaunchInstance(id.clone()),
+            ));
+            items.push((
+                format!("{}: {name}", tr("管理实例")),
+                PaletteAction::ManageInstance(id.clone()),
+            ));
+        }
+        if !q.is_empty() {
+            items.retain(|(label, _)| label.to_lowercase().contains(&q));
+        }
+        items
+    }
+
+    pub(super) fn execute_palette_item(&mut self, action: PaletteAction) {
+        match action {
+            PaletteAction::SwitchPage(page) => self.switch_page(page),
+            PaletteAction::SwitchTab(tab) => {
+                self.switch_page(PrimaryPage::Play);
+                self.wb_tab = tab;
+                self.focus = PaneFocus::Right;
+            }
+            PaletteAction::FetchCatalog => self.fetch_catalog(),
+            PaletteAction::SearchModpacks => self.trigger_download_action(7),
+            PaletteAction::DetectJava => self.detect_java(None),
+            PaletteAction::ClearCache => self.trigger_maintenance_action(0),
+            PaletteAction::RunDiagnostics => self.trigger_maintenance_action(1),
+            PaletteAction::DeviceLogin => self.trigger_account_action(2),
+            PaletteAction::OpenLanguagePicker => {
+                self.switch_page(PrimaryPage::Settings);
+                self.settings_cat = 3;
+                self.focus = PaneFocus::Right;
+                self.edit_or_toggle_setting(None, 16, false);
+            }
+            PaletteAction::LaunchInstance(id) => self.launch_instance(id),
+            PaletteAction::ManageInstance(id) => {
+                self.switch_page(PrimaryPage::Play);
+                self.managed_instance = Some(id);
+                self.restore_instance_selection();
+                self.sync_managed_data();
+                self.focus = PaneFocus::Right;
             }
         }
     }

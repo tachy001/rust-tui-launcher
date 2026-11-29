@@ -27,6 +27,10 @@ pub(super) enum EditKind {
     InstallOnlinePackId,
     LogFilter,
     ExportLogs,
+    ServerName,
+    ServerAddress,
+    ExportDiagnosis,
+    CommandPalette,
 }
 
 pub(super) struct Editor {

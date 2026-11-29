@@ -10,6 +10,9 @@
 | `InstanceSummaryService` | 基于版本继承链元数据识别加载器类型（Vanilla / Fabric / Quilt / Forge / NeoForge / OptiFine / Forge+OF） | 不修改实例文件、不执行安装 |
 | `ModMetadataService` | 从 JAR 内 `fabric.mod.json` / `quilt.mod.json` / `mods.toml` / `mcmod.info` 解析 Mod 元数据 | 不执行代码或校验依赖兼容性 |
 | `ContentPackService` | 管理实例 `resourcepacks` / `shaderpacks` 的本地列表、导入、启停、可逆备份与 Modrinth 在线安装 | 不修改 `options.txt` 游戏选项 |
+| `ServerListService` | 无损二进制 NBT 读写 `servers.dat` 并提供 Minecraft SLP 在线测速与 MOTD 解析 | 不修改游戏全局设置 |
+| `ModConflictService` | 统一检测重复 Mod ID、跨加载器错配与 Fabric 包内语义化版本依赖 | 不自动删除或禁用冲突 Mod |
+| `JvmPresetService` | 提供标准化的 GC / JVM 优化预设参数 | 不直接修改实例配置 |
 | `paths` | 集中解析 `.tui-mc` 数据目录、元数据缓存目录与缓存清理 | 不负责元数据格式解析或网络请求 |
 | `InstanceConfigResolver` | 合并全局、随实例保存和本地覆盖设置，保留强制隔离；传播配置读取错误 | 不创建游戏目录、不隐式覆盖损坏文件 |
 | `InstanceConfigSource` / `FileInstanceConfigSource` | 可替换的实例设置与隔离标记读取；区分文件缺失与读取 / 格式失败 | 不将解析失败当作没有设置 |

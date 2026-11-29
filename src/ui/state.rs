@@ -63,16 +63,18 @@ pub(super) enum WorkbenchTab {
     Mods,
     Packs,
     Worlds,
+    Servers,
     Loaders,
 }
 
 impl WorkbenchTab {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Overview,
         Self::Settings,
         Self::Mods,
         Self::Packs,
         Self::Worlds,
+        Self::Servers,
         Self::Loaders,
     ];
 
@@ -83,7 +85,8 @@ impl WorkbenchTab {
             Self::Mods => 2,
             Self::Packs => 3,
             Self::Worlds => 4,
-            Self::Loaders => 5,
+            Self::Servers => 5,
+            Self::Loaders => 6,
         }
     }
 
@@ -102,6 +105,7 @@ impl WorkbenchTab {
             Self::Mods => "Mod",
             Self::Packs => "资源光影",
             Self::Worlds => "存档",
+            Self::Servers => "服务器",
             Self::Loaders => "组件",
         }
     }
@@ -208,7 +212,7 @@ pub(super) struct ModpackBrowser {
 
 // ── Static Definitions ─────────────────────────────────────────────────────
 
-pub(super) const OVERVIEW_ACTIONS: [(&str, &str, &str); 10] = [
+pub(super) const OVERVIEW_ACTIONS: [(&str, &str, &str); 11] = [
     (
         "▸",
         "启动游戏",
@@ -245,6 +249,11 @@ pub(super) const OVERVIEW_ACTIONS: [(&str, &str, &str); 10] = [
         "□",
         "打开实例目录",
         "在系统文件管理器中打开当前实例的运行目录（快捷键 G）",
+    ),
+    (
+        "↓",
+        "导出诊断包",
+        "打包脱敏后的诊断摘要、实例配置与最近日志为 .zip",
     ),
     (
         "×",

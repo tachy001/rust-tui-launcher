@@ -1,5 +1,15 @@
 # 更新记录
 
+## 0.25.0
+
+- 新增 `ServerListService`（`src/server_list_service.rs`）：无损二进制 NBT 读写实例 `servers.dat`（完整保留 `icon` 与 `acceptTextures` 等字段并自动备份 `servers.dat_old`），内置 Minecraft SLP（Server List Ping）实时测速与状态探测（延迟、在线人数、版本与 MOTD）；TUI 实例工作台新增「服务器」子页（支持 `Space` 直连、`Enter` 测速、`A` 添加、`E` 编辑、`Q` 设为默认、`J`/`K` 排序）；CLI 新增 `servers <实例> list|add|remove|ping`。
+- 新增通用 Mod 冲突与依赖检查服务（`src/mod_conflict_service.rs`）：支持重复 Mod ID 检测、跨加载器错配检测（自动识别 Sinytra Connector）以及 Fabric 包内语义化版本依赖检查，TUI（`C`）与 CLI（`mods <实例> check`）全面接入。
+- 新增 `Modrinth` 批量更新（`Backend::update_all_mods` / TUI 更新视图按 `U` / CLI `mods <实例> update-all`）。
+- 新增 `JvmPresetService`（`src/jvm_preset_service.rs`）：提供默认、Aikar's G1GC、Generational ZGC（Java 21+）、Compact G1GC 四套预设，在全局/实例设置「JVM 附加参数」按 `Space` 一键选择应用。
+- 增强 `diagnostics`：自动提取最近崩溃/日志中的根异常摘要（`Exception:` / `Error:`），新增 `export_bundle` 导出脱敏诊断包（`.zip`，含诊断报告、实例信息与脱敏日志）；TUI 概览新增「导出诊断包」，CLI 新增 `diagnose <实例> --export <ZIP路径>`。
+- 新增全局命令面板（`Ctrl+P` 或 `:`）：支持关键词实时过滤切换工作区、实例工作台子页、全局维护动作与快速启动/管理任意实例。
+- 新增 `mod_metadata_service` 与 `content_pack_service` 的 `mtime + size` 有界内存缓存，大幅提升大整合包反复刷新列表的响应速度。
+
 ## 0.24.0
 
 - 新增 Mod 归档元数据解析服务（`src/mod_metadata_service.rs`）：支持 Fabric (`fabric.mod.json`)、Quilt (`quilt.mod.json`)、Forge / NeoForge (`mods.toml` / `neoforge.mods.toml` + `MANIFEST.MF` `${file.jarVersion}` 替换) 与旧版 `mcmod.info`。TUI Mod 列表双行展示名称、版本、加载器与作者，支持按名称/ID/作者筛选及按 `I` 查看完整 Mod 详情弹窗；CLI 新增 `mods <实例> info <文件名>`。
