@@ -515,6 +515,15 @@ pub fn run(config: Config, raw: Vec<String>) -> Result<()> {
                         .unwrap_or_else(|| "没有待恢复的加载器配置".into())
                     );
                 }
+                "options-sync" => {
+                    exact(&args, 4)?;
+                    let count =
+                        crate::options_preset_service::sync_options(&config, &args[2], &args[3])?;
+                    println!(
+                        "已从 {} 同步 {count} 项按键与画质设置到 {}",
+                        args[2], args[3]
+                    );
+                }
                 "clone" => {}
                 "loader" => {
                     if args.get(2).map(String::as_str) == Some("remove") {
@@ -609,6 +618,16 @@ pub fn run(config: Config, raw: Vec<String>) -> Result<()> {
             if found.is_empty() {
                 bail!("未发现 Java");
             }
+            return Ok(());
+        }
+        "export-script" => {
+            exact(&args, 3)?;
+            crate::launch_script_service::export_launch_script(
+                &config,
+                &args[1],
+                Path::new(&args[2]),
+            )?;
+            println!("已导出独立启动脚本：{}", args[2]);
             return Ok(());
         }
         "show" => {
@@ -907,17 +926,43 @@ pub fn run(config: Config, raw: Vec<String>) -> Result<()> {
         backend.source = config.download_source.clone();
         match args[0].as_str() {
             "world" => {
-                exact(&args, 5)?;
-                match args[2].as_str() {
-                    "backup" => {
-                        backend.backup_world(&config, &args[1], &args[3], Path::new(&args[4]))?;
-                        println!("存档已备份：{}", args[4]);
+                if args.get(2).map(String::as_str) == Some("info") {
+                    exact(&args, 4)?;
+                    let dir = config.effective(&args[1])?.instance_dir(&args[1])?;
+                    let level = dir.join("saves").join(&args[3]).join("level.dat");
+                    let info = crate::world_nbt_service::read_level_dat(&level)?;
+                    println!(
+                        "存档：{} · MC={} · 模式={:?} · 极限={} · 作弊={:?} · 种子={:?}",
+                        info.level_name,
+                        info.mc_version,
+                        info.game_type,
+                        info.hardcore,
+                        info.allow_commands,
+                        info.seed
+                    );
+                } else {
+                    exact(&args, 5)?;
+                    match args[2].as_str() {
+                        "backup" => {
+                            backend.backup_world(
+                                &config,
+                                &args[1],
+                                &args[3],
+                                Path::new(&args[4]),
+                            )?;
+                            println!("存档已备份：{}", args[4]);
+                        }
+                        "import" => {
+                            backend.import_world(
+                                &config,
+                                &args[1],
+                                Path::new(&args[3]),
+                                &args[4],
+                            )?;
+                            println!("存档已导入：{}", args[4]);
+                        }
+                        _ => bail!("用法：world <实例> list | info <目录名> | backup <目录名> <ZIP路径> | import <ZIP路径> <新目录名>"),
                     }
-                    "import" => {
-                        backend.import_world(&config, &args[1], Path::new(&args[3]), &args[4])?;
-                        println!("存档已导入：{}", args[4]);
-                    }
-                    _ => bail!("用法：world <实例> list | backup <目录名> <ZIP路径> | import <ZIP路径> <新目录名>"),
                 }
             }
             "mods" => {
