@@ -29,12 +29,11 @@ pub(super) trait AccountExt {
 impl AccountExt for crate::accounts::Accounts {
     fn active_summary(&self, fallback_user: &str) -> (String, &'static str, bool) {
         if let Some(acc) = self.active() {
-            let is_ms = acc.kind == AccountKind::Microsoft;
-            (
-                acc.name.clone(),
-                if is_ms { tr("正版") } else { tr("离线") },
-                is_ms,
-            )
+            match acc.kind {
+                AccountKind::Microsoft => (acc.name.clone(), tr("正版"), true),
+                AccountKind::AuthlibInjector => (acc.name.clone(), tr("外置"), false),
+                AccountKind::Offline => (acc.name.clone(), tr("离线"), false),
+            }
         } else {
             (fallback_user.to_owned(), tr("离线"), false)
         }
@@ -202,6 +201,12 @@ fn draw_top_bar(f: &mut Frame, app: &App, area: Rect) {
         Span::styled(clip_str(&acc_name, 14), bold(TEXT)),
         Span::styled(format!(" ({acc_kind}) "), fg(MUTED)),
     ];
+    if !app.running_games.is_empty() {
+        acc_spans.push(Span::styled(
+            format!("[▸ 运行中:{}] ", app.running_games.len()),
+            bold(ACCENT),
+        ));
+    }
     if let Some(id) = app.active_instance() {
         let inst_name = clip_str(&instance_display(app, &id), 16);
         let mut full_spans = acc_spans.clone();

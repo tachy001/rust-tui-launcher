@@ -65,6 +65,10 @@ pub enum Message {
         expires_in: u64,
     },
     JavaRuntimes(Vec<crate::java::JavaRuntime>),
+    GameFinished {
+        id: String,
+        crash_summary: Option<String>,
+    },
 }
 fn download_entry(entry: &Value, dest: &Path) -> Result<Download> {
     let sha1 = match entry.get("sha1") {
@@ -118,22 +122,26 @@ impl Backend {
         Ok(())
     }
     pub fn get_json(&self, url: &str) -> Result<Value> {
-        let candidates = crate::sources::mod_api_candidates(url, &self.source);
+        use std::io::Read;
+        self.control.check()?;
+        let mut candidates = crate::sources::mod_api_candidates(url, &self.source);
+        candidates.sort_by_cached_key(|c| self.retry.remaining(c));
         let mut last_err = None;
         for candidate in candidates {
             self.control.check()?;
-            match self.client.get(&candidate).send() {
-                Ok(resp) if resp.status().is_success() => {
-                    if let Ok(val) = resp.json::<Value>() {
-                        return Ok(val);
-                    }
+            let res = crate::metadata_cache::validate_url(&candidate).and_then(|()| {
+                let resp = self.request_metadata_response(&candidate)?;
+                let mut bytes = Vec::new();
+                resp.take(crate::metadata_cache::MAX_METADATA as u64 + 1)
+                    .read_to_end(&mut bytes)?;
+                if bytes.len() > crate::metadata_cache::MAX_METADATA {
+                    bail!("远程 JSON 响应超过 16 MiB 限制");
                 }
-                Ok(resp) => {
-                    last_err = Some(anyhow::anyhow!("HTTP {}", resp.status().as_u16()));
-                }
-                Err(e) => {
-                    last_err = Some(e.into());
-                }
+                serde_json::from_slice(&bytes).context("远程 JSON 格式错误")
+            });
+            match res {
+                Ok(val) => return Ok(val),
+                Err(e) => last_err = Some(e),
             }
         }
         Err(last_err.unwrap_or_else(|| anyhow::anyhow!("请求失败：{url}")))

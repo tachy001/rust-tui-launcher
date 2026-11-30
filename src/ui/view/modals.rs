@@ -58,6 +58,105 @@ fn register_modal_footer_hits(
 }
 
 pub(super) fn draw_modals(f: &mut Frame, app: &App, area: Rect) {
+    if let Some(crash) = &app.crash_modal {
+        let inner = render_modal(
+            f,
+            area,
+            (88, 22),
+            format!("{} · {}", tr("游戏异常退出诊断"), crash.instance),
+            DANGER,
+            Some(modal_footer(&[
+                ("Y", tr("复制诊断报告")),
+                ("L", tr("查看日志")),
+                ("Esc", tr("关闭")),
+            ])),
+        );
+        let lines: Vec<Line<'static>> = crash
+            .summary
+            .lines()
+            .skip(crash.scroll as usize)
+            .map(|l| Line::styled(l.to_owned(), fg(TEXT)))
+            .collect();
+        f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
+        return;
+    }
+
+    if let Some(picker) = &app.file_picker {
+        let inner = render_modal(
+            f,
+            area,
+            (86, 22),
+            tr(picker.purpose.title()),
+            INFO,
+            Some(modal_footer(&[
+                ("Enter", tr("选择/进入")),
+                ("Backspace", tr("上级")),
+                ("Tab", tr("切换目录")),
+                ("Ctrl+E", tr("手输路径")),
+                ("Esc", tr("取消")),
+            ])),
+        );
+        let [head_r, list_r] =
+            Layout::vertical([Constraint::Length(2), Constraint::Min(3)]).areas(inner);
+        let bm_spans: Vec<Span<'static>> = picker
+            .bookmarks
+            .iter()
+            .flat_map(|(name, p)| {
+                let active = p == &picker.current_dir;
+                vec![
+                    Span::styled(
+                        format!("[{}]", tr(name)),
+                        if active { bold(ACCENT) } else { fg(MUTED) },
+                    ),
+                    Span::raw(" "),
+                ]
+            })
+            .collect();
+        f.render_widget(
+            Paragraph::new(vec![
+                Line::from(bm_spans),
+                Line::styled(
+                    format!(
+                        "{}{}",
+                        clip_str(&picker.current_dir.display().to_string(), 64),
+                        if picker.filter.is_empty() {
+                            String::new()
+                        } else {
+                            format!("  [筛选: {}]", picker.filter)
+                        }
+                    ),
+                    fg(SUBTEXT),
+                ),
+            ]),
+            head_r,
+        );
+        let items: Vec<ListItem> = picker
+            .visible_entries()
+            .into_iter()
+            .map(|e| {
+                if e.is_dir {
+                    ListItem::new(Line::styled(format!("📁 {}/", e.name), bold(INFO)))
+                } else {
+                    ListItem::new(Line::styled(
+                        format!("📄 {}  ({})", e.name, crate::worlds::format_bytes(e.size)),
+                        fg(TEXT),
+                    ))
+                }
+            })
+            .collect();
+        let count = items.len();
+        let mut state = ListState::default()
+            .with_selected((count > 0).then_some(picker.selected.min(count - 1)));
+        f.render_stateful_widget(
+            List::new(items)
+                .highlight_style(row_highlight(true))
+                .highlight_symbol("▸ "),
+            list_r,
+            &mut state,
+        );
+        return;
+    }
+
     if let Some((sel, _)) = &app.jvm_preset_picker {
         let inner = render_modal(
             f,

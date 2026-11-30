@@ -210,6 +210,16 @@ pub(super) struct ModpackBrowser {
     pub selected: usize,
 }
 
+pub(super) struct RunningGame {
+    pub id: String,
+}
+
+pub(super) struct CrashReportModal {
+    pub instance: String,
+    pub summary: String,
+    pub scroll: u16,
+}
+
 // ── Static Definitions ─────────────────────────────────────────────────────
 
 pub(super) const OVERVIEW_ACTIONS: [(&str, &str, &str); 11] = [

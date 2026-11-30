@@ -100,8 +100,8 @@ impl App {
     }
 
     pub(super) fn launch_instance(&mut self, id: String) {
-        if self.task.is_some() {
-            self.log(tr("请等待当前任务完成"));
+        if self.running_games.iter().any(|g| g.id == id) {
+            self.log(tformat!("实例 {id} 正在运行中", id = id));
             return;
         }
         self.config.last_version = Some(id.clone());
@@ -109,10 +109,39 @@ impl App {
             self.log(e.to_string());
             return;
         }
-        let config = self.config.clone();
-        self.work(WorkKind::Game, move |b| {
-            b.launch(&config, &id)?;
-            Ok("游戏已退出".into())
+        self.spawn_game_session(id, self.config.clone());
+    }
+
+    fn spawn_game_session(&mut self, id: String, config: crate::config::Config) {
+        let control = TaskControl::default();
+        self.running_games
+            .push(super::state::RunningGame { id: id.clone() });
+        let tx = self.tx.clone();
+        let source = config.download_source.clone();
+        let language = config.language.clone();
+        self.log(tformat!("正在后台启动实例 {id}…", id = id));
+        thread::spawn(move || {
+            crate::localization::set(&language);
+            let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                Backend::new(tx.clone()).and_then(|mut b| {
+                    b.control = control;
+                    b.source = source;
+                    b.launch(&config, &id)
+                })
+            }))
+            .unwrap_or_else(|_| Err(anyhow::anyhow!("游戏启动线程异常终止")));
+            let crash_summary = if let Err(err) = res {
+                let msg = format!("{err:#}");
+                let _ = tx.send(Message::Log(format!("[{id}] {msg}")));
+                let diag = crate::diagnostics::analyze(&config, &id, None)
+                    .map(|d| d.summary())
+                    .unwrap_or(msg);
+                Some(diag)
+            } else {
+                let _ = tx.send(Message::Log(format!("[{id}] 游戏已正常退出")));
+                None
+            };
+            let _ = tx.send(Message::GameFinished { id, crash_summary });
         });
     }
 

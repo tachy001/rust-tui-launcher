@@ -255,6 +255,7 @@ impl Backend {
         query: &str,
         offset: u64,
     ) -> Result<SearchResult> {
+        let query = crate::mod_translations::rewrite_search_query(query);
         let target = target(config, id)?;
         let facets = json!([
             ["project_type:mod"],
@@ -263,7 +264,7 @@ impl Backend {
         ]);
         let mut url = reqwest::Url::parse(&format!("{API}/search"))?;
         url.query_pairs_mut()
-            .append_pair("query", query)
+            .append_pair("query", &query)
             .append_pair("facets", &facets.to_string())
             .append_pair("limit", "20")
             .append_pair("offset", &offset.to_string());

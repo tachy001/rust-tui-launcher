@@ -647,9 +647,15 @@ fn draw_wb_mods(f: &mut Frame, app: &App, _id: &str, area: Rect, focused: bool) 
             .hits
             .iter()
             .map(|hit| {
+                let zh_prefix = crate::mod_translations::zh_label_for_mod(&hit.slug, &hit.title)
+                    .map(|z| format!("[{z}] "))
+                    .unwrap_or_default();
                 ListItem::new(vec![
                     Line::from(vec![
-                        Span::styled(clip_str(&hit.title, w.saturating_sub(18)), bold(TEXT)),
+                        Span::styled(
+                            clip_str(&format!("{zh_prefix}{}", hit.title), w.saturating_sub(18)),
+                            bold(TEXT),
+                        ),
                         Span::styled(format!("  ({})", clip_str(&hit.slug, 14)), fg(DIM)),
                     ]),
                     Line::styled(
@@ -716,10 +722,16 @@ fn draw_wb_mods(f: &mut Frame, app: &App, _id: &str, area: Rect, focused: bool) 
                 };
                 let right = format!("{:>5} KB  [{status_text}]", entry.size / 1024);
                 let title = match &entry.metadata {
-                    Some(meta) if !meta.version.is_empty() => {
-                        format!("{} v{} [{}]", meta.name, meta.version, meta.loader)
+                    Some(meta) => {
+                        let zh = crate::mod_translations::zh_label_for_mod(&meta.id, &meta.name)
+                            .map(|z| format!("[{z}] "))
+                            .unwrap_or_default();
+                        if !meta.version.is_empty() {
+                            format!("{zh}{} v{} [{}]", meta.name, meta.version, meta.loader)
+                        } else {
+                            format!("{zh}{} [{}]", meta.name, meta.loader)
+                        }
                     }
-                    Some(meta) => format!("{} [{}]", meta.name, meta.loader),
                     None => entry.filename.clone(),
                 };
                 let name_budget = w.saturating_sub(display_width(&right) + 4);
@@ -840,9 +852,15 @@ fn draw_wb_packs(f: &mut Frame, app: &App, area: Rect, focused: bool) {
             .hits
             .iter()
             .map(|hit| {
+                let zh_prefix = crate::mod_translations::zh_label_for_mod(&hit.slug, &hit.title)
+                    .map(|z| format!("[{z}] "))
+                    .unwrap_or_default();
                 ListItem::new(vec![
                     Line::from(vec![
-                        Span::styled(clip_str(&hit.title, w.saturating_sub(18)), bold(TEXT)),
+                        Span::styled(
+                            clip_str(&format!("{zh_prefix}{}", hit.title), w.saturating_sub(18)),
+                            bold(TEXT),
+                        ),
                         Span::styled(format!("  ({})", clip_str(&hit.slug, 14)), fg(DIM)),
                     ]),
                     Line::styled(

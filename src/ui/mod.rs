@@ -1,5 +1,6 @@
 mod actions;
 mod editor;
+mod file_picker;
 mod input;
 mod state;
 mod theme;
@@ -130,6 +131,9 @@ pub(in crate::ui) struct App {
     pub pending_java_scope: Option<String>,
     pub device_code: Option<DeviceCodeModal>,
     pub modpack_browser: Option<ModpackBrowser>,
+    pub file_picker: Option<file_picker::FilePickerModal>,
+    pub running_games: Vec<state::RunningGame>,
+    pub crash_modal: Option<state::CrashReportModal>,
     pub jvm_preset_picker: Option<(usize, Option<String>)>,
     pub command_palette: Option<(Editor, usize)>,
     pub language_picker: Option<usize>,
@@ -239,6 +243,9 @@ impl App {
             pending_java_scope: None,
             device_code: None,
             modpack_browser: None,
+            file_picker: None,
+            running_games: Vec::new(),
+            crash_modal: None,
             jvm_preset_picker: None,
             command_palette: None,
             language_picker: None,
@@ -441,6 +448,8 @@ impl App {
                         meta.name.to_lowercase().contains(&q)
                             || meta.id.to_lowercase().contains(&q)
                             || meta.authors.iter().any(|a| a.to_lowercase().contains(&q))
+                            || crate::mod_translations::zh_label_for_mod(&meta.id, &meta.name)
+                                .is_some_and(|zh| zh.to_lowercase().contains(&q))
                     })
             })
             .collect()
@@ -607,6 +616,16 @@ impl App {
                         selected: 0,
                         scope: self.pending_java_scope.take(),
                     });
+                }
+                Message::GameFinished { id, crash_summary } => {
+                    self.running_games.retain(|g| g.id != id);
+                    if let Some(summary) = crash_summary {
+                        self.crash_modal = Some(state::CrashReportModal {
+                            instance: id,
+                            summary,
+                            scroll: 0,
+                        });
+                    }
                 }
                 Message::DeviceCode {
                     verification_uri,

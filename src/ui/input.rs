@@ -32,6 +32,166 @@ impl App {
         }
 
         // 1. Modal priority stack
+        if let Some(mut crash) = self.crash_modal.take() {
+            match key.code {
+                KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q') => return false,
+                KeyCode::Up | KeyCode::Char('k') => {
+                    crash.scroll = crash.scroll.saturating_sub(1);
+                    self.crash_modal = Some(crash);
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    crash.scroll = crash.scroll.saturating_add(1);
+                    self.crash_modal = Some(crash);
+                }
+                KeyCode::Char('y') => {
+                    let _ = crate::clipboard_service::copy_text(&crash.summary);
+                    self.log(tr("已复制崩溃诊断报告到剪贴板"));
+                    self.crash_modal = Some(crash);
+                }
+                KeyCode::Char('l') => {
+                    self.show_logs();
+                }
+                _ => self.crash_modal = Some(crash),
+            }
+            return false;
+        }
+
+        if let Some(mut picker) = self.file_picker.take() {
+            let visible_len = picker.visible_entries().len();
+            match key.code {
+                KeyCode::Esc => return false,
+                KeyCode::Up if visible_len > 0 => {
+                    picker.selected = (picker.selected + visible_len - 1) % visible_len;
+                    self.file_picker = Some(picker);
+                }
+                KeyCode::Down if visible_len > 0 => {
+                    picker.selected = (picker.selected + 1) % visible_len;
+                    self.file_picker = Some(picker);
+                }
+                KeyCode::Tab => {
+                    picker.next_bookmark();
+                    self.file_picker = Some(picker);
+                }
+                KeyCode::Backspace | KeyCode::Left => {
+                    if !picker.filter.is_empty() {
+                        picker.filter.pop();
+                        picker.selected = 0;
+                    } else {
+                        picker.go_parent();
+                    }
+                    self.file_picker = Some(picker);
+                }
+                KeyCode::Char('e') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    let kind = match picker.purpose {
+                        super::file_picker::FilePickPurpose::ImportModpack => {
+                            EditKind::ImportPackPath
+                        }
+                        super::file_picker::FilePickPurpose::ImportMod => EditKind::ImportMod,
+                        super::file_picker::FilePickPurpose::ImportContentPack => {
+                            EditKind::ImportContentPack
+                        }
+                        super::file_picker::FilePickPurpose::ImportWorldZip => {
+                            EditKind::ImportWorldZip
+                        }
+                        super::file_picker::FilePickPurpose::LocalOptiFineJar => {
+                            EditKind::LocalOptiFineJar
+                        }
+                        _ => EditKind::ImportMod,
+                    };
+                    self.editor = Some(Editor::new(kind, String::new()));
+                }
+                KeyCode::Enter => {
+                    if let Some(entry) = picker
+                        .visible_entries()
+                        .get(picker.selected.min(visible_len.saturating_sub(1)))
+                        .cloned()
+                    {
+                        if entry.is_dir {
+                            picker.current_dir = entry.path.clone();
+                            picker.filter.clear();
+                            picker.reload();
+                            self.file_picker = Some(picker);
+                        } else {
+                            let path = entry.path.clone();
+                            match picker.purpose {
+                                super::file_picker::FilePickPurpose::ImportModpack => {
+                                    self.editor = Some(Editor::new(
+                                        EditKind::ImportPackPath,
+                                        path.display().to_string(),
+                                    ));
+                                    self.save_editor();
+                                }
+                                super::file_picker::FilePickPurpose::ImportMod => {
+                                    if let Some(id) = self.active_instance() {
+                                        let res = mods::import(&self.config, &id, &path);
+                                        self.report(res.map(|()| "已导入 Mod".into()));
+                                        self.sync_managed_data();
+                                    }
+                                }
+                                super::file_picker::FilePickPurpose::ImportContentPack => {
+                                    if let Some(id) = self.active_instance() {
+                                        let res = content_pack_service::import(
+                                            &self.config,
+                                            &id,
+                                            self.pack_kind,
+                                            &path,
+                                            &self.control,
+                                        );
+                                        self.report(res.map(|f| tformat!("已导入：{f}", f = f)));
+                                        self.sync_managed_data();
+                                    }
+                                }
+                                super::file_picker::FilePickPurpose::ImportWorldZip => {
+                                    self.pending_world_zip = Some(path);
+                                    self.editor =
+                                        Some(Editor::new(EditKind::ImportWorldName, "导入的世界"));
+                                }
+                                super::file_picker::FilePickPurpose::LocalOptiFineJar => {
+                                    if let Some(id) = self.active_instance() {
+                                        let config = self.config.clone();
+                                        self.work(super::state::WorkKind::Other, move |b| {
+                                            let created = b.install_optifine_local(
+                                                &config, &id, &path, None,
+                                            )?;
+                                            Ok(tformat!(
+                                                "已安装本地 OptiFine：{created}",
+                                                created = created
+                                            ))
+                                        });
+                                    }
+                                }
+                                super::file_picker::FilePickPurpose::BindAccountSkin => {
+                                    if let Some(acc) = self.accounts.active() {
+                                        let uuid = acc
+                                            .id
+                                            .strip_prefix("offline:")
+                                            .unwrap_or(&acc.profile_uuid);
+                                        if !uuid.is_empty() {
+                                            let res =
+                                                crate::skin_service::save_offline_skin(uuid, &path);
+                                            self.report(
+                                                res.map(|()| "皮肤已绑定并刷新头像".into()),
+                                            );
+                                        }
+                                    }
+                                }
+                                super::file_picker::FilePickPurpose::ImportDatapack(_) => {}
+                            }
+                        }
+                    } else {
+                        self.file_picker = Some(picker);
+                    }
+                }
+                KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    picker.filter.push(c);
+                    picker.selected = 0;
+                    self.file_picker = Some(picker);
+                }
+                _ => self.file_picker = Some(picker),
+            }
+            return false;
+        }
+
         if let Some((mut editor, mut sel)) = self.command_palette.take() {
             let items = self.palette_items(&editor.text);
             let count = items.len();
@@ -545,7 +705,10 @@ impl App {
                     }
                 }
                 KeyCode::Char('i') if self.task.is_none() => {
-                    self.editor = Some(Editor::new(EditKind::ImportPackPath, String::new()));
+                    self.file_picker = Some(super::file_picker::FilePickerModal::open(
+                        super::file_picker::FilePickPurpose::ImportModpack,
+                        &self.config.game_dir,
+                    ));
                 }
                 KeyCode::Char('p') if self.task.is_none() => self.toggle_pin_selected(),
                 KeyCode::Char('s') => {
@@ -715,7 +878,10 @@ impl App {
                         ));
                     }
                     KeyCode::Char('a') if self.task.is_none() => {
-                        self.editor = Some(Editor::new(EditKind::ImportMod, String::new()));
+                        self.file_picker = Some(super::file_picker::FilePickerModal::open(
+                            super::file_picker::FilePickPurpose::ImportMod,
+                            &self.config.game_dir,
+                        ));
                     }
                     KeyCode::Char('b') if self.task.is_none() => {
                         self.editor = Some(Editor::new(EditKind::ModQuery, self.mod_query.clone()));
