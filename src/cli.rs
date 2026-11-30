@@ -620,6 +620,33 @@ pub fn run(config: Config, raw: Vec<String>) -> Result<()> {
             }
             return Ok(());
         }
+        "completions" => {
+            exact(&args, 2)?;
+            println!("{}", crate::completions::generate(&args[1])?);
+            return Ok(());
+        }
+        "update-check" => {
+            exact(&args, 1)?;
+            let (tx, _rx) = mpsc::channel();
+            let backend = Backend::new(tx)?;
+            println!(
+                "{}",
+                crate::self_update_service::check_latest_release(&backend.client)?
+            );
+            return Ok(());
+        }
+        "lan-scan" => {
+            exact(&args, 1)?;
+            let found = crate::lan_share_service::scan_lan_worlds(1500)?;
+            if found.is_empty() {
+                println!("未发现局域网开放世界");
+            } else {
+                for w in found {
+                    println!("{}:{} · {}", w.host, w.port, w.motd);
+                }
+            }
+            return Ok(());
+        }
         "export-script" => {
             exact(&args, 3)?;
             crate::launch_script_service::export_launch_script(
