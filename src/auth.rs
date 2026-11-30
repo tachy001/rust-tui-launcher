@@ -373,6 +373,8 @@ impl Backend {
                 .unwrap_or("")
                 .into(),
             generation: 0,
+            auth_server: String::new(),
+            profile_uuid: String::new(),
         };
         if oauth.refresh_token.is_empty() {
             bail!("微软未返回刷新令牌，请确认请求了 offline_access 权限");
@@ -566,6 +568,8 @@ mod tests {
             expires_at: 123,
             xuid: "123".into(),
             generation: 0,
+            auth_server: String::new(),
+            profile_uuid: String::new(),
         });
         let json = serde_json::to_string(&accounts).unwrap();
         assert!(!json.contains("token"));

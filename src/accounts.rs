@@ -11,6 +11,7 @@ use std::{fs, path::Path};
 pub enum AccountKind {
     Offline,
     Microsoft,
+    AuthlibInjector,
 }
 
 #[cfg(test)]
@@ -76,6 +77,10 @@ pub struct Account {
     pub xuid: String,
     #[serde(default)]
     pub generation: u64,
+    #[serde(default)]
+    pub auth_server: String,
+    #[serde(default)]
+    pub profile_uuid: String,
 }
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]

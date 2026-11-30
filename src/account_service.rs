@@ -137,6 +137,8 @@ impl<'a> AccountService<'a> {
             expires_at: 0,
             xuid: String::new(),
             generation: 0,
+            auth_server: String::new(),
+            profile_uuid: String::new(),
         });
         self.index.save(&accounts)?;
         Ok(accounts)
@@ -447,6 +449,8 @@ mod tests {
             expires_at: 10,
             xuid: String::new(),
             generation: 0,
+            auth_server: String::new(),
+            profile_uuid: String::new(),
         }
     }
     fn fixture() -> (Index, Credentials) {

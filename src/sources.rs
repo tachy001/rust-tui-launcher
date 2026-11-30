@@ -48,6 +48,7 @@ pub fn urls(original: &str, source: &str) -> Vec<String> {
         Some("libraries.minecraft.net") => "maven",
         Some("maven.minecraftforge.net" | "maven.fabricmc.net") => "maven",
         Some("meta.fabricmc.net") => "fabric-meta",
+        Some("authlib-injector.yushi.moe") => "mirrors/authlib-injector",
         Some("maven.neoforged.net") if path.starts_with("releases/") => {
             path = &path["releases/".len()..];
             "maven"

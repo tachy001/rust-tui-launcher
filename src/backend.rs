@@ -527,9 +527,50 @@ impl Backend {
         }
         // Resolve credentials after potentially lengthy runtime/resource downloads.
         // A token accepted before preparation could expire before Java starts.
-        let session =
+        let active_ygg = crate::accounts::Accounts::load()
+            .ok()
+            .and_then(|a| a.active().cloned())
+            .filter(|a| a.kind == crate::accounts::AccountKind::AuthlibInjector);
+        let session = if let Some(ref ygg) = active_ygg {
+            use crate::account_service::CredentialStore;
+            let access = crate::account_service::SystemCredentials
+                .read(ygg, "ygg_access")?
+                .context("外置登录访问令牌缺失，请重新登录")?;
+            let client_tok = crate::account_service::SystemCredentials
+                .read(ygg, "ygg_client")?
+                .unwrap_or_default();
+            let valid = crate::yggdrasil_service::validate_token(
+                &self.client,
+                &ygg.auth_server,
+                &access,
+                &client_tok,
+            );
+            let final_access = if valid {
+                access
+            } else {
+                let (na, nc, _) = crate::yggdrasil_service::refresh_with_profile(
+                    &self.client,
+                    &ygg.auth_server,
+                    &access,
+                    &client_tok,
+                    None,
+                )?;
+                let _ = crate::account_service::SystemCredentials.write(ygg, "ygg_access", &na);
+                let _ = crate::account_service::SystemCredentials.write(ygg, "ygg_client", &nc);
+                na
+            };
+            crate::auth::Session {
+                name: ygg.name.clone(),
+                uuid: ygg.profile_uuid.clone(),
+                access_token: final_access,
+                xuid: String::new(),
+                client_id: String::new(),
+                user_type: "mojang",
+            }
+        } else {
             crate::account_session_service::AccountSessionService::new(accounts, &self.control)
-                .resolve(&config.username)?;
+                .resolve(&config.username)?
+        };
         let library_directory = root.join("libraries").display().to_string();
         let mut values: HashMap<&str, String> = [
             ("auth_player_name", session.name.clone()),
@@ -599,6 +640,17 @@ impl Backend {
             self.log(format!("自动内存建议：{memory_mb} MiB"));
         }
         let mut args = vec![format!("-Xmx{memory_mb}M")];
+        if let Some(ref ygg) = active_ygg {
+            let jar_path =
+                crate::yggdrasil_service::ensure_authlib_injector_jar(&self.client, &self.source)?;
+            let (_, meta_json) =
+                crate::yggdrasil_service::discover_api_root(&self.client, &ygg.auth_server)?;
+            args.extend(crate::yggdrasil_service::jvm_arguments(
+                &jar_path,
+                &ygg.auth_server,
+                &meta_json,
+            ));
+        }
         if let Some(initial) =
             crate::memory_service::JvmMemory::initial_argument(config.min_memory_mb, memory_mb)
         {

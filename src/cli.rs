@@ -71,6 +71,8 @@ const HELP: &str = "Rust TUI Launcher — Minecraft Java 终端启动器
   account remove <账户ID>      移除账户及安全凭证
   account login                打开浏览器登录微软账户
   account login-device         备用微软设备码登录
+  account yggdrasil <服务器> <账号> [--profile <角色>]  添加外置登录（Authlib-Injector）
+  account skin <PNG路径>       为当前离线账户绑定本地皮肤 PNG
   account client-id <GUID>      配置自己的 OAuth 应用 ID
   curseforge key --stdin        从标准输入保存自己的 API 密钥
   curseforge clear-key          移除已保存 API 密钥

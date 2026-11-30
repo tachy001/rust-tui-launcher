@@ -84,6 +84,7 @@ mod publication_service;
 mod runtime_repository;
 mod runtime_service;
 mod server_list_service;
+mod skin_service;
 mod sources;
 mod storage;
 mod system_locale_service;
@@ -96,6 +97,7 @@ mod version;
 mod version_profile_service;
 mod world_lock_service;
 mod worlds;
+mod yggdrasil_service;
 
 use anyhow::Result;
 fn main() -> Result<()> {

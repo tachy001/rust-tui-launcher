@@ -126,6 +126,8 @@ mod tests {
             expires_at: 1000,
             xuid: "123".into(),
             generation: 0,
+            auth_server: String::new(),
+            profile_uuid: String::new(),
         }
     }
     struct Source {
