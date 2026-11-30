@@ -848,6 +848,11 @@ impl App {
                 )),
                 Err(e) => self.log(format!("{e:#}")),
             },
+            3 => {
+                self.work(WorkKind::Other, |b| {
+                    crate::self_update_service::check_latest_release(&b.client)
+                });
+            }
             _ => {}
         }
     }

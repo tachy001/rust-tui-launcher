@@ -55,32 +55,110 @@ pub struct PackSummary {
     pub format: String,
 }
 fn read_index(archive: &mut zip::ZipArchive<fs::File>) -> Result<Pack> {
-    if !archive
+    if archive
         .file_names()
         .any(|name| name == "modrinth.index.json")
     {
         let entry = archive
-            .by_name("manifest.json")
-            .context("整合包中没有 Modrinth 或 CurseForge 索引")?;
+            .by_name("modrinth.index.json")
+            .context("当前支持 Modrinth .mrpack 整合包；缺少 modrinth.index.json")?;
+        if entry.size() > 16 * 1024 * 1024 {
+            bail!("整合包索引过大");
+        }
+        let pack: Pack = serde_json::from_reader(entry)?;
+        if pack.format_version != 1 || pack.game != "minecraft" {
+            bail!("不支持的整合包格式或游戏");
+        }
+        if !pack.dependencies.contains_key("minecraft") {
+            bail!("整合包没有指定 Minecraft 版本");
+        }
+        return Ok(pack);
+    }
+    if archive.file_names().any(|name| name == "manifest.json") {
+        let entry = archive.by_name("manifest.json")?;
         if entry.size() > 16 * 1024 * 1024 {
             bail!("整合包索引过大");
         }
         return crate::curseforge::normalize(serde_json::from_reader(entry)?);
     }
-    let entry = archive
-        .by_name("modrinth.index.json")
-        .context("当前支持 Modrinth .mrpack 整合包；缺少 modrinth.index.json")?;
-    if entry.size() > 16 * 1024 * 1024 {
-        bail!("整合包索引过大");
+    if archive.file_names().any(|name| name == "mmc-pack.json") {
+        let entry = archive.by_name("mmc-pack.json")?;
+        let val: serde_json::Value = serde_json::from_reader(entry)?;
+        let mut deps = BTreeMap::new();
+        for comp in val["components"].as_array().into_iter().flatten() {
+            let uid = comp["uid"].as_str().unwrap_or_default();
+            let ver = comp["version"].as_str().unwrap_or_default();
+            match uid {
+                "net.minecraft" => {
+                    deps.insert("minecraft".into(), ver.into());
+                }
+                "net.fabricmc.fabric-loader" => {
+                    deps.insert("fabric-loader".into(), ver.into());
+                }
+                "org.quiltmc.quilt-loader" => {
+                    deps.insert("quilt-loader".into(), ver.into());
+                }
+                "net.minecraftforge" => {
+                    deps.insert("forge".into(), ver.into());
+                }
+                "net.neoforged" => {
+                    deps.insert("neoforge".into(), ver.into());
+                }
+                _ => {}
+            }
+        }
+        if !deps.contains_key("minecraft") {
+            bail!("MultiMC 整合包缺少 net.minecraft 组件");
+        }
+        return Ok(Pack {
+            format_version: 1,
+            game: "minecraft".into(),
+            name: "MultiMC Pack".into(),
+            dependencies: deps,
+            files: vec![],
+            source_format: "multimc".into(),
+            override_root: ".minecraft".into(),
+            curse_files: vec![],
+        });
     }
-    let pack: Pack = serde_json::from_reader(entry)?;
-    if pack.format_version != 1 || pack.game != "minecraft" {
-        bail!("不支持的整合包格式或游戏");
+    if archive.file_names().any(|name| name == "mcbbs.packmeta") {
+        let entry = archive.by_name("mcbbs.packmeta")?;
+        let val: serde_json::Value = serde_json::from_reader(entry)?;
+        let mut deps = BTreeMap::new();
+        for addon in val["addons"].as_array().into_iter().flatten() {
+            let id = addon["id"].as_str().unwrap_or_default();
+            let ver = addon["version"].as_str().unwrap_or_default();
+            match id {
+                "game" => {
+                    deps.insert("minecraft".into(), ver.into());
+                }
+                "fabric" => {
+                    deps.insert("fabric-loader".into(), ver.into());
+                }
+                "forge" => {
+                    deps.insert("forge".into(), ver.into());
+                }
+                "neoforge" => {
+                    deps.insert("neoforge".into(), ver.into());
+                }
+                _ => {}
+            }
+        }
+        if !deps.contains_key("minecraft") {
+            bail!("MCBBS 整合包缺少 game 版本");
+        }
+        return Ok(Pack {
+            format_version: 1,
+            game: "minecraft".into(),
+            name: val["name"].as_str().unwrap_or("MCBBS Pack").into(),
+            dependencies: deps,
+            files: vec![],
+            source_format: "mcbbs".into(),
+            override_root: "overrides".into(),
+            curse_files: vec![],
+        });
     }
-    if !pack.dependencies.contains_key("minecraft") {
-        bail!("整合包没有指定 Minecraft 版本");
-    }
-    Ok(pack)
+    bail!("整合包中没有 Modrinth、CurseForge、MultiMC 或 MCBBS 索引")
 }
 pub fn inspect(path: &Path) -> Result<PackSummary> {
     let mut archive = zip::ZipArchive::new(fs::File::open(path)?)?;

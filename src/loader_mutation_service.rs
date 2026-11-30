@@ -1,4 +1,3 @@
-#![allow(dead_code)]
 use crate::{config::Config, metadata::valid_id, storage::atomic_write};
 use anyhow::{bail, Context, Result};
 use serde_json::Value;

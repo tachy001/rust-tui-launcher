@@ -1,4 +1,3 @@
-#![allow(dead_code)]
 use anyhow::{bail, Context, Result};
 use ratatui::{
     style::{Color, Style},
@@ -231,6 +230,88 @@ pub fn load_cached_avatar(key: &str) -> Option<Avatar8x8> {
     let bytes = fs::read(path).ok()?;
     let skin = decode_skin_png(&bytes).ok()?;
     extract_avatar_8x8(&skin).ok()
+}
+
+pub fn account_avatar_or_default(
+    account: Option<&crate::accounts::Account>,
+    fallback_name: &str,
+) -> Avatar8x8 {
+    if let Some(acc) = account {
+        let uuid = acc.id.strip_prefix("offline:").unwrap_or(&acc.profile_uuid);
+        if !uuid.is_empty() {
+            let skin_path = Path::new(".tui-mc/skins").join(format!("{uuid}.png"));
+            if let Ok(bytes) = fs::read(&skin_path) {
+                if let Ok(skin) = decode_skin_png(&bytes) {
+                    if let Ok(avatar) = extract_avatar_8x8(&skin) {
+                        return avatar;
+                    }
+                }
+            }
+        }
+        if let Some(cached) = load_cached_avatar(&acc.id) {
+            return cached;
+        }
+    }
+    let seed_str = account.map(|a| a.id.as_str()).unwrap_or(fallback_name);
+    let hash = crate::deflate_codec::crc32(seed_str.as_bytes());
+    let hair = [
+        ((hash >> 16) & 0x5f) as u8 + 30,
+        ((hash >> 8) & 0x4f) as u8 + 20,
+        (hash & 0x3f) as u8 + 15,
+    ];
+    let skin_tone = [218u8, 174, 140];
+    let eye_white = [245u8, 245, 245];
+    let pupil = [
+        45u8,
+        ((hash >> 4) & 0x5f) as u8 + 60,
+        ((hash >> 12) & 0x6f) as u8 + 90,
+    ];
+    let mouth = [150u8, 92, 74];
+    let mut avatar = [[skin_tone; 8]; 8];
+    avatar[0] = [hair; 8];
+    avatar[1] = [hair; 8];
+    avatar[2][0] = hair;
+    avatar[2][7] = hair;
+    avatar[4][1] = eye_white;
+    avatar[4][2] = pupil;
+    avatar[4][5] = pupil;
+    avatar[4][6] = eye_white;
+    avatar[6][3] = mouth;
+    avatar[6][4] = mouth;
+    avatar
+}
+
+pub fn sync_instance_offline_skin(game_dir: &Path, username: &str, uuid: &str) -> Result<bool> {
+    let src = Path::new(".tui-mc/skins").join(format!("{uuid}.png"));
+    if !src.is_file() {
+        return Ok(false);
+    }
+    let bytes = fs::read(&src).context("读取离线皮肤文件失败")?;
+    let csl_dir = game_dir.join("CustomSkinLoader/LocalSkin/skins");
+    fs::create_dir_all(&csl_dir)?;
+    crate::storage::atomic_write(&csl_dir.join(format!("{username}.png")), &bytes)?;
+
+    let rp_dir = game_dir.join("resourcepacks");
+    fs::create_dir_all(&rp_dir)?;
+    let rp_zip = rp_dir.join("tui-mc-offline-skin.zip");
+    let mut cursor = std::io::Cursor::new(Vec::new());
+    {
+        use std::io::Write;
+        let mut zip = zip::ZipWriter::new(&mut cursor);
+        let opts = zip::write::SimpleFileOptions::default();
+        zip.start_file("pack.mcmeta", opts)?;
+        zip.write_all(br#"{"pack":{"pack_format":15,"description":"tui-launcher offline skin"}}"#)?;
+        for target in [
+            "assets/minecraft/textures/entity/player/wide/steve.png",
+            "assets/minecraft/textures/entity/steve.png",
+        ] {
+            zip.start_file(target, opts)?;
+            zip.write_all(&bytes)?;
+        }
+        zip.finish()?;
+    }
+    crate::storage::atomic_write(&rp_zip, &cursor.into_inner())?;
+    Ok(true)
 }
 
 #[cfg(test)]

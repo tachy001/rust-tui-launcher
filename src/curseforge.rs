@@ -258,6 +258,28 @@ impl Backend {
                                 files.push(file);
                                 continue;
                             }
+                            let sha1 = &file.hashes["sha1"];
+                            let mr_url = format!(
+                                "https://api.modrinth.com/v2/version_file/{sha1}?algorithm=sha1"
+                            );
+                            if let Ok(ver) = self.get_json(&mr_url) {
+                                if let Some(dl) = ver["files"]
+                                    .as_array()
+                                    .and_then(|arr| {
+                                        arr.iter().find(|f| {
+                                            f["hashes"]["sha1"]
+                                                .as_str()
+                                                .is_some_and(|h| h.eq_ignore_ascii_case(sha1))
+                                        })
+                                    })
+                                    .and_then(|f| f["url"].as_str())
+                                    .filter(|u| u.starts_with("https://"))
+                                {
+                                    file.downloads.push(dl.to_owned());
+                                    files.push(file);
+                                    continue;
+                                }
+                            }
                         }
                     }
                     unavailable.push(report);

@@ -118,22 +118,25 @@ impl Backend {
         Ok(())
     }
     pub fn get_json(&self, url: &str) -> Result<Value> {
-        self.control.check()?;
-        crate::metadata_cache::validate_url(url)?;
-        let mut last = None;
-        for candidate in self.metadata_candidates(url) {
+        let candidates = crate::sources::mod_api_candidates(url, &self.source);
+        let mut last_err = None;
+        for candidate in candidates {
             self.control.check()?;
-            let response = crate::metadata_cache::MetadataSource::fetch(self, &candidate)
-                .and_then(|bytes| serde_json::from_slice(&bytes).context("远程 JSON 格式错误"));
-            match response {
-                Ok(value) => {
-                    self.control.check()?;
-                    return Ok(value);
+            match self.client.get(&candidate).send() {
+                Ok(resp) if resp.status().is_success() => {
+                    if let Ok(val) = resp.json::<Value>() {
+                        return Ok(val);
+                    }
                 }
-                Err(error) => last = Some(error),
+                Ok(resp) => {
+                    last_err = Some(anyhow::anyhow!("HTTP {}", resp.status().as_u16()));
+                }
+                Err(e) => {
+                    last_err = Some(e.into());
+                }
             }
         }
-        Err(last.unwrap_or_else(|| anyhow::anyhow!("无法读取远程元数据")))
+        Err(last_err.unwrap_or_else(|| anyhow::anyhow!("请求失败：{url}")))
     }
     pub(crate) fn metadata_candidates(&self, url: &str) -> Vec<String> {
         let mut candidates = crate::sources::urls(url, &self.source);
@@ -571,6 +574,13 @@ impl Backend {
             crate::account_session_service::AccountSessionService::new(accounts, &self.control)
                 .resolve(&config.username)?
         };
+        if active_ygg.is_none() && session.user_type == "legacy" {
+            let _ = crate::skin_service::sync_instance_offline_skin(
+                &game_dir,
+                &session.name,
+                &session.uuid,
+            );
+        }
         let library_directory = root.join("libraries").display().to_string();
         let mut values: HashMap<&str, String> = [
             ("auth_player_name", session.name.clone()),
@@ -799,6 +809,12 @@ impl Backend {
         let mut command = Command::new(&runtime.path);
         let environment = crate::java_environment_service::JavaEnvironment;
         let removed = environment.apply(&mut command);
+        command
+            .env("INST_ID", id)
+            .env("INST_NAME", id)
+            .env("INST_DIR", &game_dir)
+            .env("INST_MC_DIR", &game_dir)
+            .env("INST_JAVA", &runtime.path);
         if let Some(notice) = environment.notice(&removed) {
             self.log(notice);
         }

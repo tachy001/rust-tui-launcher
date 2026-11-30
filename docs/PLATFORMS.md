@@ -58,7 +58,7 @@ D-Bus Secret Service。Linux 正版登录需要可用的用户 D-Bus 会话和�
 密钥环服务，例如 GNOME Keyring 或支持 Secret Service 的 KeePassXC。
 仅安装 D-Bus 开发库并不能提供密钥环服务。安全存储不可用时登录会报错，
 不会将令牌降级写入普通配置文件；离线账户不依赖该服务。
-微软 OAuth 客户端 ID 仍由用户在设置页填写。
+微软 OAuth 客户端 ID 默认使用构建期注入的发布者 ID，也可在设置页自定义覆盖。
 
 ## 验证范围
 

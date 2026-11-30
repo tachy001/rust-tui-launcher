@@ -309,12 +309,20 @@ pub(super) fn draw_accounts(f: &mut Frame, app: &App, area: Rect) {
         f.render_widget(right_block, right_area);
 
         let [card_area, actions_area] =
-            Layout::vertical([Constraint::Length(4), Constraint::Min(4)]).areas(right_inner);
+            Layout::vertical([Constraint::Length(6), Constraint::Min(4)]).areas(right_inner);
 
         let (active_name, active_kind, is_ms) = app.accounts.active_summary(&app.config.username);
         let card = card_block(tr("当前生效会话"), if is_ms { INFO } else { ACCENT });
         let card_in = card.inner(card_area);
         f.render_widget(card, card_area);
+        let [avatar_area, info_area] =
+            Layout::horizontal([Constraint::Length(10), Constraint::Min(16)]).areas(card_in);
+        let avatar =
+            crate::skin_service::account_avatar_or_default(app.accounts.active(), &active_name);
+        f.render_widget(
+            Paragraph::new(crate::skin_service::render_avatar_lines(&avatar)),
+            avatar_area,
+        );
         f.render_widget(
             Paragraph::new(vec![
                 Line::from(vec![
@@ -329,7 +337,7 @@ pub(super) fn draw_accounts(f: &mut Frame, app: &App, area: Rect) {
                     fg(MUTED),
                 ),
             ]),
-            card_in,
+            info_area,
         );
 
         let rw = actions_area.width.saturating_sub(3) as usize;

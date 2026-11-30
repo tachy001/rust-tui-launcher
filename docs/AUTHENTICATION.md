@@ -2,7 +2,17 @@
 
 启动器实现了设备代码 OAuth → Xbox Live → XSTS → Minecraft 令牌 → 授权资格与档案查询的流程，以及到期刷新。
 
-你需要使用自己注册的应用，当前项目不包含默认客户端 ID，也不会借用 HMCL、PCL 或其他启动器的应用身份。
+## 微软正版登录
+
+`tui-launcher` 默认使用发布者构建期注入的 `RUST_TUI_LAUNCHER_MICROSOFT_CLIENT_ID`（也支持在设置页或 `account client-id <GUID>` 自定义覆盖自己的应用 ID）：
+1. `account login`：打开系统浏览器完成授权（PKCE + 本地回环回调）。
+2. `account login-device`：无浏览器环境备用设备码登录。
+
+## 外置登录（Authlib-Injector / Yggdrasil）
+
+支持 LittleSkin、Blessing Skin 及自建 Yggdrasil 皮肤站：
+- `account yggdrasil <服务器地址> <账号> [--profile <角色名>]`
+- 启动时自动缓存 `authlib-injector.jar` 并注入 `-javaagent` 与预取元数据。
 
 1. 在 Microsoft Entra 的应用注册中创建支持个人 Microsoft 账户的应用。
 2. 为应用启用公共客户端流程，确认它允许设备代码认证，并具备所需 Xbox / Minecraft 服务权限。只有 GUID 并不能保证服务准入。

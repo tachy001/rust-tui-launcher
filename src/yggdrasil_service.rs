@@ -1,4 +1,3 @@
-#![allow(dead_code)]
 use crate::{
     account_service::{CredentialStore, FileAccountIndex, SystemCredentials},
     accounts::{Account, AccountKind, Accounts},
@@ -29,10 +28,6 @@ pub enum YggdrasilAuthOutcome {
         client_token: Zeroizing<String>,
     },
     SelectProfile {
-        api_root: String,
-        username: String,
-        access_token: Zeroizing<String>,
-        client_token: Zeroizing<String>,
         profiles: Vec<YggdrasilProfile>,
     },
 }
@@ -178,13 +173,7 @@ pub fn authenticate(
     if profiles.is_empty() {
         bail!("该外置账号下没有可用的游戏角色");
     }
-    Ok(YggdrasilAuthOutcome::SelectProfile {
-        api_root: api_root.to_owned(),
-        username: username.to_owned(),
-        access_token,
-        client_token,
-        profiles,
-    })
+    Ok(YggdrasilAuthOutcome::SelectProfile { profiles })
 }
 
 pub fn refresh_with_profile(

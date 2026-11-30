@@ -987,7 +987,32 @@ fn draw_wb_worlds(f: &mut Frame, app: &App, area: Rect, focused: bool) {
                 .map(crate::worlds::format_epoch_short)
                 .unwrap_or_else(|| "-".into());
             let size = crate::worlds::format_bytes(world.size_bytes);
-            let sub = format!("  {mtime} · {size} · {} datapacks", world.datapacks);
+            let mode_str = world
+                .nbt
+                .as_ref()
+                .map(|n| {
+                    let gm = if n.hardcore {
+                        "极限"
+                    } else {
+                        match n.game_type {
+                            Some(0) => "生存",
+                            Some(1) => "创造",
+                            Some(2) => "冒险",
+                            Some(3) => "旁观",
+                            _ => "未知",
+                        }
+                    };
+                    if n.mc_version.is_empty() {
+                        format!(" · {gm}")
+                    } else {
+                        format!(" · {gm} · {}", n.mc_version)
+                    }
+                })
+                .unwrap_or_default();
+            let sub = format!(
+                "  {mtime} · {size}{mode_str} · {} datapacks",
+                world.datapacks
+            );
             ListItem::new(vec![
                 Line::from(vec![
                     Span::styled("▪ ", fg(INFO)),

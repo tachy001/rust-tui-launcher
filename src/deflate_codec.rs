@@ -1,5 +1,5 @@
-#![allow(dead_code)]
 use anyhow::{bail, Context, Result};
+#[cfg(test)]
 use std::io::{Cursor, Write};
 
 const MAX_HUFFMAN_BITS: usize = 15;
@@ -370,6 +370,7 @@ pub(crate) fn zlib_decompress_bounded(bytes: &[u8], max_out: usize) -> Result<Ve
 }
 
 /// Compress bytes into RFC 1952 GZip format reusing the locked `zip` crate's DEFLATE engine.
+#[cfg(test)]
 pub(crate) fn gzip_compress(bytes: &[u8]) -> Result<Vec<u8>> {
     let mut cursor = Cursor::new(Vec::new());
     {

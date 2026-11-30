@@ -77,7 +77,6 @@ pub fn urls(original: &str, source: &str) -> Vec<String> {
 }
 
 /// Candidate URLs for Modrinth / CurseForge API & CDN with MCIM mirror fallback.
-#[allow(dead_code)]
 pub fn mod_api_candidates(original: &str, source: &str) -> Vec<String> {
     let mirror = if let Some(rest) = original.strip_prefix("https://api.modrinth.com") {
         Some(format!("https://mod.mcimirror.top/modrinth{rest}"))

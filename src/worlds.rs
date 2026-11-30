@@ -104,6 +104,7 @@ pub struct WorldSummary {
     pub last_modified: Option<u64>,
     pub size_bytes: u64,
     pub datapacks: usize,
+    pub nbt: Option<crate::world_nbt_service::LevelDatSummary>,
 }
 
 pub fn list_summaries(config: &Config, id: &str) -> Result<Vec<WorldSummary>> {
@@ -112,7 +113,8 @@ pub fn list_summaries(config: &Config, id: &str) -> Result<Vec<WorldSummary>> {
     let mut out = Vec::with_capacity(names.len());
     for name in names {
         let dir = saves.join(&name);
-        let last_modified = fs::metadata(dir.join("level.dat"))
+        let level_path = dir.join("level.dat");
+        let last_modified = fs::metadata(&level_path)
             .ok()
             .and_then(|m| m.modified().ok())
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
@@ -121,11 +123,13 @@ pub fn list_summaries(config: &Config, id: &str) -> Result<Vec<WorldSummary>> {
             .map(|rd| rd.filter_map(Result::ok).count())
             .unwrap_or(0);
         let size_bytes = bounded_dir_size(&dir, 4000);
+        let nbt = crate::world_nbt_service::read_level_dat(&level_path).ok();
         out.push(WorldSummary {
             name,
             last_modified,
             size_bytes,
             datapacks,
+            nbt,
         });
     }
     Ok(out)
