@@ -1060,6 +1060,7 @@ mod tests {
                 loader: "Fabric".into(),
                 authors: vec!["jellysquid3".into()],
                 description: "Fast renderer".into(),
+                ..Default::default()
             }),
         });
         app.key(KeyEvent::new(KeyCode::Char('i'), KeyModifiers::NONE));

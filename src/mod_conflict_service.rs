@@ -35,18 +35,32 @@ pub fn audit_instance(config: &Config, id: &str) -> Result<String> {
         issues.push(format!("重复 Mod ID「{mod_id}」：{}", files.join(" / ")));
     }
 
-    // 2. Cross-loader mismatch detection
+    // 2. Cross-loader mismatch detection (respecting multi-loader JARs & HMCL compatibility rules)
     let has_connector = enabled.iter().any(|e| {
         e.filename.to_ascii_lowercase().contains("connector")
             || e.metadata
                 .as_ref()
                 .is_some_and(|m| m.id.to_ascii_lowercase().contains("connector"))
     });
+    let has_kilt = enabled.iter().any(|e| {
+        e.metadata
+            .as_ref()
+            .is_some_and(|m| m.id.eq_ignore_ascii_case("kilt"))
+    });
+    let supports = |meta: &crate::mod_metadata_service::ModMetadata, expected: &[&str]| -> bool {
+        expected.contains(&meta.loader.as_str())
+            || meta
+                .supported_loaders
+                .iter()
+                .any(|l| expected.contains(&l.as_str()))
+    };
     match summary.loader {
-        LoaderKind::Fabric | LoaderKind::Quilt => {
+        LoaderKind::Fabric | LoaderKind::Quilt if !has_kilt => {
             for entry in &enabled {
                 if let Some(meta) = &entry.metadata {
-                    if matches!(meta.loader.as_str(), "Forge" | "NeoForge") {
+                    if !supports(meta, &["Fabric", "Quilt"])
+                        && matches!(meta.loader.as_str(), "Forge" | "NeoForge")
+                    {
                         issues.push(format!(
                             "加载器不匹配：{} 为 {} Mod，当前实例为 {:?}",
                             entry.filename, meta.loader, summary.loader
@@ -55,10 +69,30 @@ pub fn audit_instance(config: &Config, id: &str) -> Result<String> {
                 }
             }
         }
-        LoaderKind::Forge | LoaderKind::NeoForge if !has_connector => {
+        LoaderKind::Forge if !has_connector => {
             for entry in &enabled {
                 if let Some(meta) = &entry.metadata {
-                    if matches!(meta.loader.as_str(), "Fabric" | "Quilt") {
+                    if !supports(meta, &["Forge"])
+                        && matches!(meta.loader.as_str(), "Fabric" | "Quilt")
+                    {
+                        issues.push(format!(
+                            "加载器不匹配：{} 为 {} Mod，当前实例为 {:?}",
+                            entry.filename, meta.loader, summary.loader
+                        ));
+                    }
+                }
+            }
+        }
+        LoaderKind::NeoForge if !has_connector => {
+            let allow_forge = summary.mc_version == "1.20.1";
+            for entry in &enabled {
+                if let Some(meta) = &entry.metadata {
+                    let ok = if allow_forge {
+                        supports(meta, &["NeoForge", "Forge"])
+                    } else {
+                        supports(meta, &["NeoForge"])
+                    };
+                    if !ok && matches!(meta.loader.as_str(), "Fabric" | "Quilt") {
                         issues.push(format!(
                             "加载器不匹配：{} 为 {} Mod，当前实例为 {:?}",
                             entry.filename, meta.loader, summary.loader
@@ -74,6 +108,22 @@ pub fn audit_instance(config: &Config, id: &str) -> Result<String> {
             ));
         }
         _ => {}
+    }
+
+    // 2.5 ModAdviser known conflict hints
+    let has_id = |target: &str| {
+        enabled.iter().any(|e| {
+            e.metadata
+                .as_ref()
+                .is_some_and(|m| m.id.eq_ignore_ascii_case(target))
+                || e.filename.to_ascii_lowercase().contains(target)
+        })
+    };
+    if has_id("sodium") && has_id("optifine") {
+        issues.push("已知冲突：Sodium 与 OptiFine 不兼容，请移除其中一个".into());
+    }
+    if has_id("embeddium") && has_id("rubidium") {
+        issues.push("已知冲突：Embeddium 与 Rubidium 功能重复且互斥，请仅保留一个".into());
     }
 
     // 3. Fabric semver dependency check when fabric-loader is present

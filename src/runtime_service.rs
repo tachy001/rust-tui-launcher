@@ -12,6 +12,7 @@ pub struct JavaRequirement {
 struct JavaCeiling {
     major: u64,
     release: Option<crate::java_version::JavaVersion>,
+    extra_caps: Vec<(u64, crate::java_version::JavaVersion)>,
     component: &'static str,
 }
 impl JavaCeiling {
@@ -19,14 +20,20 @@ impl JavaCeiling {
         Self {
             major,
             release: None,
+            extra_caps: Vec::new(),
             component,
         }
     }
     fn allows(&self, runtime: &JavaRuntime) -> bool {
-        runtime.major() <= self.major
-            && self.release.as_ref().is_none_or(|release| {
-                runtime.version.compare_release(release) != std::cmp::Ordering::Greater
-            })
+        if runtime.major() > self.major {
+            return false;
+        }
+        if let Some((_, cap)) = self.extra_caps.iter().find(|(m, _)| *m == runtime.major()) {
+            return runtime.version.compare_release(cap) != std::cmp::Ordering::Greater;
+        }
+        self.release.as_ref().is_none_or(|release| {
+            runtime.version.compare_release(release) != std::cmp::Ordering::Greater
+        })
     }
     fn limit(&self) -> String {
         self.release
@@ -197,6 +204,7 @@ impl JavaRequirement {
             JavaCeiling {
                 major: 8,
                 release: Some(crate::java_version::JavaVersion::parse("8u320")?),
+                extra_caps: Vec::new(),
                 component: "Forge 34.0.0–36.2.25",
             }
         } else if ([36, 2, 26]..[37, 0, 0]).contains(&version) {

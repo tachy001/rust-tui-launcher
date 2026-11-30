@@ -16,6 +16,8 @@ pub(crate) struct NativeDirectory {
     canonical: PathBuf,
     parent: PathBuf,
     java_path: PathBuf,
+    #[cfg(unix)]
+    ascii_symlink: Option<PathBuf>,
     control: TaskControl,
     failed: bool,
 }
@@ -31,8 +33,30 @@ impl NativeDirectory {
             SERIAL.fetch_add(1, Ordering::Relaxed)
         ));
         fs::create_dir(&directory).context("创建本次启动的 native 目录失败")?;
+        #[cfg(unix)]
+        let (java_path, ascii_symlink) = {
+            let raw = crate::paths::for_java(&directory);
+            if !raw.to_string_lossy().is_ascii() {
+                let link = std::env::temp_dir().join(format!(
+                    "tui-mc-natives-{}-{}",
+                    std::process::id(),
+                    SERIAL.fetch_add(1, Ordering::Relaxed)
+                ));
+                if std::os::unix::fs::symlink(&directory, &link).is_ok() {
+                    (link.clone(), Some(link))
+                } else {
+                    (raw, None)
+                }
+            } else {
+                (raw, None)
+            }
+        };
+        #[cfg(not(unix))]
+        let java_path = crate::paths::for_java(&directory);
         Ok(Self {
-            java_path: crate::paths::for_java(&directory),
+            java_path,
+            #[cfg(unix)]
+            ascii_symlink,
             canonical: directory,
             parent,
             control: control.clone(),
@@ -109,6 +133,10 @@ impl NativeDirectory {
 }
 impl Drop for NativeDirectory {
     fn drop(&mut self) {
+        #[cfg(unix)]
+        if let Some(link) = &self.ascii_symlink {
+            let _ = fs::remove_file(link);
+        }
         // Delete only the directory created by this guard, with both resolved paths rechecked.
         if fs::canonicalize(&self.parent).ok().as_ref() != Some(&self.parent) {
             return;

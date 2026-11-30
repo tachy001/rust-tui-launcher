@@ -637,6 +637,17 @@ impl Backend {
             std::env::consts::OS,
         )
         .apply(&mut args, meta);
+        if matches!(
+            runtime.architecture,
+            crate::java_architecture::JavaArchitecture::X86
+        ) && !args.iter().any(|arg| arg.starts_with("-Xss"))
+        {
+            args.push("-Xss1m".into());
+        }
+        #[cfg(target_os = "macos")]
+        if !args.iter().any(|arg| arg.starts_with("-Xdock:name=")) {
+            args.push(format!("-Xdock:name=Minecraft {id}"));
+        }
         let jvm_arg_count = args.len();
         args.push(meta["mainClass"].as_str().context("缺少 mainClass")?.into());
         args.extend(crate::launch_options::game_arguments_for(
@@ -659,6 +670,7 @@ impl Backend {
             cp.libraries(),
             &jar,
         )?;
+        cp.apply_optifine_forge_order(meta);
         let compatible =
             crate::jvm_argument_service::JvmArgumentCompatibility::new(runtime.major())
                 .normalize(&args[..jvm_arg_count])?;

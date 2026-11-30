@@ -13,6 +13,7 @@ mod cli;
 mod config;
 mod content_pack_service;
 mod curseforge;
+mod deflate_codec;
 mod diagnostics;
 mod download;
 mod download_lock;

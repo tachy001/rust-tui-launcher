@@ -170,6 +170,36 @@ impl<'a> JvmArgumentDefaults<'a> {
         {
             arguments.push("-XstartOnFirstThread".into());
         }
+        if self.major == 16
+            && !argument_groups(arguments).any(|group| group[0] == "--illegal-access=permit")
+        {
+            arguments.push("--illegal-access=permit".into());
+        }
+        if (24..=25).contains(&self.major)
+            && !argument_groups(arguments)
+                .any(|group| group[0].starts_with("--sun-misc-unsafe-memory-access="))
+        {
+            arguments.push("--sun-misc-unsafe-memory-access=allow".into());
+        }
+        if !argument_groups(arguments).any(|group| {
+            group[0] == "-XX:-OmitStackTraceInFastThrow"
+                || group[0] == "-XX:+OmitStackTraceInFastThrow"
+        }) {
+            arguments.push("-XX:-OmitStackTraceInFastThrow".into());
+        }
+        let legacy_forge = metadata["mainClass"].as_str()
+            == Some("net.minecraft.launchwrapper.Launch")
+            && metadata["libraries"].as_array().is_some_and(|libs| {
+                libs.iter().any(|lib| {
+                    lib["name"]
+                        .as_str()
+                        .is_some_and(|n| n.starts_with("net.minecraftforge:"))
+                })
+            });
+        if legacy_forge {
+            Self::property(arguments, "fml.ignoreInvalidMinecraftCertificates", "true");
+            Self::property(arguments, "fml.ignorePatchDiscrepancies", "true");
+        }
     }
 
     fn property(arguments: &mut Vec<String>, name: &str, value: &str) {

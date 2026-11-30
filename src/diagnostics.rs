@@ -56,6 +56,11 @@ fn classify(text: &str) -> Vec<(&'static str, &'static str)> {
         (&["zipexception", "invalid or corrupt jarfile", "zip end header not found"][..], "JAR / ZIP 文件读取失败", "根据日志中的文件位置修复或重新下载对应库 / Mod；移除最近添加的损坏文件后再试。"),
         (&["unrecognized vm option", "improperly specified vm option", "unrecognized option:"][..], "Java 启动参数不兼容", "检查并暂时清空实例自定义 JVM 参数，确认它们适用于当前 Java 版本。"),
         (&["exception_access_violation", "sigsegv", "a fatal error has been detected by the java runtime environment"][..], "Java 或原生组件崩溃", "查看 hs_err_pid 报告中的 Problematic frame；检查 Java、显卡驱动和原生 Mod。仅凭退出码无法确定原因。"),
+        (&["invalid module name: '' is not a java identifier"][..], "Mod 文件名缺少英文字符（Forge JPMS 崩溃）", "Forge 会将 Mod 文件名转为 Java 模块名；请将 mods/ 中纯中文或纯符号的 .jar 文件重命名为包含英文字母的名称。"),
+        (&["eclipse openj9", "openj9"][..], "不兼容的 OpenJ9 Java 运行时", "Minecraft 与多数 Mod 不支持 Eclipse OpenJ9 JVM，请切换为 HotSpot（Mojang 官方 Java / Temurin / Zulu）。"),
+        (&["rtsshooks", "rtsshooks64.dll"][..], "RivaTuner (RTSS) 帧率叠加注入崩溃", "请在 RivaTuner Statistics Server 中将 javaw.exe 加入排除列表或临时关闭游戏内叠加层。"),
+        (&["com.electronwill.nightconfig.core.io.parsingexception", "not enough data available"][..], "Mod 配置文件 (.toml) 损坏", "删除或重置日志中指出的损坏 config/*.toml 文件后重启游戏（旧文件建议先备份）。"),
+        (&["optifine.optifinetransformationservice", "duplicate optifine"][..], "OptiFine 重复安装或版本冲突", "检查是否同时在版本核心与 mods/ 目录中安装了 OptiFine，保留一处即可。"),
     ];
     rules
         .into_iter()
@@ -66,6 +71,11 @@ fn classify(text: &str) -> Vec<(&'static str, &'static str)> {
 
 // Read both ends: JVM headers are near the start, nested causes often near the end.
 fn sample(path: &Path) -> Result<String> {
+    if path.extension().and_then(|e| e.to_str()) == Some("gz") {
+        let compressed = fs::read(path)?;
+        let raw = crate::deflate_codec::gunzip_bounded(&compressed, 8 * 1024 * 1024)?;
+        return Ok(String::from_utf8_lossy(&raw).into_owned());
+    }
     let mut file = File::open(path)?;
     let len = file.metadata()?.len();
     let mut head = vec![];
@@ -215,10 +225,85 @@ impl DiagnosticAnalyzer<'_> {
                     result.exceptions.push(exc);
                 }
             }
+            for hint in extract_hmcl_hints(&text, dir) {
+                if !result.warnings.contains(&hint) {
+                    result.warnings.push(hint);
+                }
+            }
             result.sources.push(path);
+        }
+        if result.sources.is_empty() {
+            if let Ok(Some(gz)) = newest(&dir.join("logs"), "", ".log.gz", since) {
+                if eligible(&gz, since) {
+                    if let Ok(text) = self.reader.sample(&gz) {
+                        for finding in classify(&text) {
+                            if !result.findings.iter().any(|(t, _)| *t == finding.0) {
+                                result.findings.push(finding);
+                            }
+                        }
+                        for hint in extract_hmcl_hints(&text, dir) {
+                            if !result.warnings.contains(&hint) {
+                                result.warnings.push(hint);
+                            }
+                        }
+                        result.sources.push(gz);
+                    }
+                }
+            }
         }
         Ok(result)
     }
+}
+
+fn extract_hmcl_hints(text: &str, game_dir: &Path) -> Vec<String> {
+    let mut hints = Vec::new();
+    let lower = text.to_lowercase();
+    if lower.contains("invalid module name: '' is not a java identifier") {
+        if let Ok(entries) = fs::read_dir(game_dir.join("mods")) {
+            let bad: Vec<String> = entries
+                .flatten()
+                .filter_map(|e| {
+                    let name = e.file_name().to_string_lossy().to_string();
+                    let stem = name.strip_suffix(".jar")?;
+                    if !stem.chars().any(|c| c.is_ascii_alphanumeric()) {
+                        Some(name)
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            if !bad.is_empty() {
+                hints.push(format!(
+                    "检测到纯非英文命名的 Mod 文件（请重命名）：{}",
+                    bad.join(", ")
+                ));
+            }
+        }
+    }
+    if let Ok(re_mod) =
+        regex::Regex::new(r"(?i)(?:provided by '|Mod |MixinApplyError.*for mod )([a-z0-9_-]{2,48})")
+    {
+        let mut mods_found = Vec::new();
+        for cap in re_mod.captures_iter(text).take(5) {
+            let id = cap[1].to_string();
+            if !matches!(id.as_str(), "minecraft" | "java" | "forge" | "fabricloader")
+                && !mods_found.contains(&id)
+            {
+                mods_found.push(id);
+            }
+        }
+        if !mods_found.is_empty() {
+            hints.push(format!("疑似关联 Mod ID：{}", mods_found.join(", ")));
+        }
+    }
+    if let Ok(re_toml) = regex::Regex::new(r"([A-Za-z0-9_./\\-]+\.toml)") {
+        if lower.contains("parsingexception") {
+            if let Some(cap) = re_toml.captures(text) {
+                hints.push(format!("疑似损坏配置文件：{}", &cap[1]));
+            }
+        }
+    }
+    hints
 }
 
 fn extract_exceptions(text: &str) -> Vec<String> {

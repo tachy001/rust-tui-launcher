@@ -41,6 +41,45 @@ impl LaunchClasspath {
             .collect::<Result<Vec<_>>>()
             .map(|entries| entries.join(separator))
     }
+    /// HMCL LaunchWrapper Forge + OptiFine ordering: drop `launchwrapper-of` and move OptiFine JARs to the end.
+    pub(crate) fn apply_optifine_forge_order(&mut self, meta: &Value) {
+        if meta["mainClass"].as_str() != Some("net.minecraft.launchwrapper.Launch") {
+            return;
+        }
+        let has_forge = meta["libraries"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|lib| lib["name"].as_str())
+            .any(|name| name.starts_with("net.minecraftforge:"));
+        let has_optifine = meta["libraries"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|lib| lib["name"].as_str())
+            .any(|name| name.starts_with("optifine:OptiFine:"));
+        if !has_forge || !has_optifine {
+            return;
+        }
+        let mut normal = Vec::with_capacity(self.libraries.len());
+        let mut optifine_tail = Vec::new();
+        for path in self.libraries.drain(..) {
+            let norm = path
+                .to_string_lossy()
+                .replace('\\', "/")
+                .to_ascii_lowercase();
+            if norm.contains("/optifine/launchwrapper-of/") {
+                continue;
+            }
+            if norm.contains("/optifine/optifine/") {
+                optifine_tail.push(path);
+            } else {
+                normal.push(path);
+            }
+        }
+        normal.extend(optifine_tail);
+        self.libraries = normal;
+    }
 }
 
 #[derive(Clone, Copy)]

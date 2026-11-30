@@ -20,11 +20,26 @@ pub struct ModMetadata {
     pub name: String,
     pub version: String,
     pub loader: String,
+    pub supported_loaders: Vec<String>,
     pub authors: Vec<String>,
     pub description: String,
 }
 
 pub fn inspect(path: &Path) -> Option<ModMetadata> {
+    inspect_for_loader(path, None)
+}
+
+pub fn inspect_for_loader(path: &Path, preferred_loader: Option<&str>) -> Option<ModMetadata> {
+    let mut meta = inspect_cached_base(path)?;
+    if let Some(pref) = preferred_loader {
+        if meta.loader != pref && meta.supported_loaders.iter().any(|l| l == pref) {
+            meta.loader = pref.to_owned();
+        }
+    }
+    Some(meta)
+}
+
+fn inspect_cached_base(path: &Path) -> Option<ModMetadata> {
     let meta = fs::metadata(path).ok()?;
     let key = (meta.len(), meta.modified().ok());
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
@@ -48,15 +63,16 @@ pub fn inspect(path: &Path) -> Option<ModMetadata> {
 fn inspect_uncached(path: &Path) -> Option<ModMetadata> {
     let file = fs::File::open(path).ok()?;
     let mut archive = zip::ZipArchive::new(file).ok()?;
+    let mut candidates: Vec<ModMetadata> = Vec::new();
 
     if let Some(bytes) = read_entry_bounded(&mut archive, "quilt.mod.json", MAX_METADATA_BYTES) {
         if let Some(meta) = parse_quilt(&bytes) {
-            return Some(meta);
+            candidates.push(meta);
         }
     }
     if let Some(bytes) = read_entry_bounded(&mut archive, "fabric.mod.json", MAX_METADATA_BYTES) {
         if let Some(meta) = parse_fabric(&bytes) {
-            return Some(meta);
+            candidates.push(meta);
         }
     }
     if let Some(bytes) = read_entry_bounded(
@@ -67,7 +83,7 @@ fn inspect_uncached(path: &Path) -> Option<ModMetadata> {
         let manifest_ver = read_entry_bounded(&mut archive, "META-INF/MANIFEST.MF", 256 * 1024)
             .and_then(|b| parse_manifest_impl_version(&b));
         if let Some(meta) = parse_mods_toml(&bytes, "NeoForge", manifest_ver.as_deref()) {
-            return Some(meta);
+            candidates.push(meta);
         }
     }
     if let Some(bytes) = read_entry_bounded(&mut archive, "META-INF/mods.toml", MAX_METADATA_BYTES)
@@ -75,15 +91,17 @@ fn inspect_uncached(path: &Path) -> Option<ModMetadata> {
         let manifest_ver = read_entry_bounded(&mut archive, "META-INF/MANIFEST.MF", 256 * 1024)
             .and_then(|b| parse_manifest_impl_version(&b));
         if let Some(meta) = parse_mods_toml(&bytes, "Forge", manifest_ver.as_deref()) {
-            return Some(meta);
+            candidates.push(meta);
         }
     }
     if let Some(bytes) = read_entry_bounded(&mut archive, "mcmod.info", MAX_METADATA_BYTES) {
         if let Some(meta) = parse_mcmod_info(&bytes) {
-            return Some(meta);
+            candidates.push(meta);
         }
     }
-    None
+    let mut primary = candidates.first().cloned()?;
+    primary.supported_loaders = candidates.into_iter().map(|c| c.loader).collect();
+    Some(primary)
 }
 
 fn read_entry_bounded(
@@ -157,6 +175,7 @@ fn parse_quilt(bytes: &[u8]) -> Option<ModMetadata> {
         name,
         version,
         loader: "Quilt".into(),
+        supported_loaders: vec!["Quilt".into()],
         authors,
         description,
     })
@@ -200,6 +219,7 @@ fn parse_fabric(bytes: &[u8]) -> Option<ModMetadata> {
         name,
         version,
         loader: "Fabric".into(),
+        supported_loaders: vec!["Fabric".into()],
         authors,
         description,
     })
@@ -246,6 +266,7 @@ fn parse_mcmod_info(bytes: &[u8]) -> Option<ModMetadata> {
         name,
         version,
         loader: "Forge".into(),
+        supported_loaders: vec!["Forge".into()],
         authors,
         description,
     })
@@ -418,6 +439,7 @@ fn parse_mods_toml(bytes: &[u8], loader: &str, manifest_ver: Option<&str>) -> Op
         name,
         version,
         loader: loader.into(),
+        supported_loaders: vec![loader.into()],
         authors,
         description,
     })
