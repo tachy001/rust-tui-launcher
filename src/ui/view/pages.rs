@@ -245,10 +245,10 @@ pub(super) fn draw_accounts(f: &mut Frame, app: &App, area: Rect) {
         .map(|acc| {
             let active = app.accounts.active.as_ref() == Some(&acc.id);
             let is_ms = acc.kind == AccountKind::Microsoft;
-            let badge = if is_ms {
-                format!("[{}]", tr("微软正版"))
-            } else {
-                format!("[{}]", tr("离线账户"))
+            let badge = match acc.kind {
+                AccountKind::Microsoft => format!("[{}]", tr("微软正版")),
+                AccountKind::AuthlibInjector => format!("[{}]", tr("外置登录")),
+                AccountKind::Offline => format!("[{}]", tr("离线账户")),
             };
             let status = if active {
                 format!("● {} ", tr("当前使用"))

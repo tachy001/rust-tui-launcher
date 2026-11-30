@@ -516,6 +516,15 @@ pub fn run(config: Config, raw: Vec<String>) -> Result<()> {
                     );
                 }
                 "clone" => {}
+                "loader" => {
+                    if args.get(2).map(String::as_str) == Some("remove") {
+                        exact(&args, 4)?;
+                        crate::loader_mutation_service::remove_loader_in_place(&config, &args[3])?;
+                        println!("已卸载实例 {} 的附加加载器，恢复为基础版本", args[3]);
+                    } else {
+                        bail!("用法：instance loader remove <实例ID>");
+                    }
+                }
                 _ => bail!("未知实例管理命令"),
             }
             if action != "clone" {
@@ -524,11 +533,29 @@ pub fn run(config: Config, raw: Vec<String>) -> Result<()> {
         }
         "cache" => {
             exact(&args, 2)?;
-            if args[1] != "clear" {
-                bail!("用法：cache clear");
+            match args[1].as_str() {
+                "clear" => {
+                    let count = crate::paths::clear_metadata_cache()?;
+                    println!("已清理 {count} 个元数据缓存文件");
+                }
+                "stats" => {
+                    let dir = std::path::Path::new(".tui-mc/cache/metadata");
+                    let mut count = 0usize;
+                    let mut bytes = 0u64;
+                    if let Ok(rd) = std::fs::read_dir(dir) {
+                        for entry in rd.flatten() {
+                            if let Ok(meta) = entry.metadata() {
+                                if meta.is_file() {
+                                    count += 1;
+                                    bytes += meta.len();
+                                }
+                            }
+                        }
+                    }
+                    println!("元数据缓存：{count} 个文件，共 {bytes} 字节");
+                }
+                _ => bail!("用法：cache clear | stats"),
             }
-            let count = crate::paths::clear_metadata_cache()?;
-            println!("已清理 {count} 个元数据缓存文件");
             return Ok(());
         }
         "java" | "doctor" | "--doctor" => {
@@ -751,10 +778,10 @@ pub fn run(config: Config, raw: Vec<String>) -> Result<()> {
                             },
                             entry.id,
                             entry.name,
-                            if entry.kind == AccountKind::Microsoft {
-                                "微软"
-                            } else {
-                                "离线"
+                            match entry.kind {
+                                AccountKind::Microsoft => "微软",
+                                AccountKind::AuthlibInjector => "外置",
+                                AccountKind::Offline => "离线",
                             }
                         );
                     }
@@ -781,6 +808,61 @@ pub fn run(config: Config, raw: Vec<String>) -> Result<()> {
                     saved.microsoft_client_id = args[2].clone();
                     saved.save()?;
                     println!("OAuth 客户端 ID 已保存");
+                }
+                "skin" => {
+                    exact(&args, 3)?;
+                    let active = accounts.active().context("当前没有选中任何账户")?;
+                    let uuid = active
+                        .id
+                        .strip_prefix("offline:")
+                        .unwrap_or(&active.profile_uuid);
+                    if uuid.is_empty() {
+                        bail!("当前账户不支持本地皮肤绑定");
+                    }
+                    crate::skin_service::save_offline_skin(uuid, Path::new(&args[2]))?;
+                    println!("已为账户 {} 绑定皮肤：{}", active.name, args[2]);
+                }
+                "yggdrasil" => {
+                    if args.len() < 4 {
+                        bail!("用法：account yggdrasil <服务器地址> <账号> [--profile <角色名>]");
+                    }
+                    let server = &args[2];
+                    let username = &args[3];
+                    let profile = args
+                        .windows(2)
+                        .find(|w| w[0] == "--profile")
+                        .map(|w| w[1].as_str());
+                    let mut password = String::new();
+                    eprint!("请输入外置登录密码: ");
+                    std::io::stdin().read_line(&mut password)?;
+                    let password = password.trim_end_matches(&['\r', '\n'][..]);
+                    let (tx, _rx) = mpsc::channel();
+                    let backend = Backend::new(tx)?;
+                    match backend.login_yggdrasil(server, username, password, profile)? {
+                        crate::yggdrasil_service::YggdrasilAuthOutcome::Authenticated {
+                            account,
+                            access_token,
+                            client_token,
+                        } => {
+                            let name = account.name.clone();
+                            crate::yggdrasil_service::commit_yggdrasil_account(
+                                account,
+                                &access_token,
+                                &client_token,
+                            )?;
+                            println!("外置登录成功，已切换至角色：{name}");
+                        }
+                        crate::yggdrasil_service::YggdrasilAuthOutcome::SelectProfile {
+                            profiles,
+                            ..
+                        } => {
+                            let names: Vec<_> = profiles.iter().map(|p| p.name.as_str()).collect();
+                            bail!(
+                                "该账号包含多个角色，请使用 --profile 指定：{}",
+                                names.join(", ")
+                            );
+                        }
+                    }
                 }
                 _ => bail!("未知账户命令，请使用 --help"),
             }

@@ -225,13 +225,16 @@ impl<'a> AccountService<'a> {
             .find(|account| account.id == id)
             .context("账户不存在")?
             .clone();
-        let previous = if account.kind == AccountKind::Microsoft {
-            vec![
+        let previous = match account.kind {
+            AccountKind::Microsoft => vec![
                 ("refresh", self.credentials.read(&account, "refresh")?),
                 ("minecraft", self.credentials.read(&account, "minecraft")?),
-            ]
-        } else {
-            vec![]
+            ],
+            AccountKind::AuthlibInjector => vec![
+                ("ygg_access", self.credentials.read(&account, "ygg_access")?),
+                ("ygg_client", self.credentials.read(&account, "ygg_client")?),
+            ],
+            AccountKind::Offline => vec![],
         };
         let result = (|| -> Result<()> {
             for (kind, _) in &previous {

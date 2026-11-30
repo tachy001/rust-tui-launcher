@@ -47,6 +47,7 @@ mod launch_platform;
 mod library_service;
 mod loader;
 mod loader_catalog;
+mod loader_mutation_service;
 mod loader_output_service;
 mod loader_profile_service;
 mod logging_service;

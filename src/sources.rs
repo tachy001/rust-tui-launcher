@@ -75,6 +75,27 @@ pub fn urls(original: &str, source: &str) -> Vec<String> {
         original.into(),
     ]
 }
+
+/// Candidate URLs for Modrinth / CurseForge API & CDN with MCIM mirror fallback.
+#[allow(dead_code)]
+pub fn mod_api_candidates(original: &str, source: &str) -> Vec<String> {
+    let mirror = if let Some(rest) = original.strip_prefix("https://api.modrinth.com") {
+        Some(format!("https://mod.mcimirror.top/modrinth{rest}"))
+    } else if let Some(rest) = original.strip_prefix("https://cdn.modrinth.com") {
+        Some(format!("https://mod.mcimirror.top{rest}"))
+    } else if let Some(rest) = original.strip_prefix("https://api.curseforge.com") {
+        Some(format!("https://mod.mcimirror.top/curseforge{rest}"))
+    } else {
+        original
+            .strip_prefix("https://edge.forgecdn.net")
+            .map(|rest| format!("https://mod.mcimirror.top{rest}"))
+    };
+    match mirror {
+        Some(m) if source == "bmclapi" => vec![m, original.into()],
+        Some(m) => vec![original.into(), m],
+        None => vec![original.into()],
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;

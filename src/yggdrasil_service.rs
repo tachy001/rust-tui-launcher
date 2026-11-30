@@ -1,6 +1,6 @@
 #![allow(dead_code)]
 use crate::{
-    account_service::{AccountService, CredentialStore, FileAccountIndex, SystemCredentials},
+    account_service::{CredentialStore, FileAccountIndex, SystemCredentials},
     accounts::{Account, AccountKind, Accounts},
     backend::Backend,
 };
@@ -269,7 +269,8 @@ pub fn commit_yggdrasil_account(
     access_token: &str,
     client_token: &str,
 ) -> Result<Accounts> {
-    let _service = AccountService::new(&FileAccountIndex, &SystemCredentials);
+    use crate::account_service::AccountIndexStore;
+    let _lease = FileAccountIndex.lock()?;
     SystemCredentials.write(&account, "ygg_access", access_token)?;
     SystemCredentials.write(&account, "ygg_client", client_token)?;
     let mut accounts = Accounts::load()?;
