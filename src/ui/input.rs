@@ -3,7 +3,7 @@ use super::{
     state::{
         contains, move_cursor, replace_eq, ConfirmModal, HitTarget, ModalAction, PaneFocus,
         PrimaryPage, WorkbenchTab, ACCOUNT_ACTIONS, DOWNLOAD_ACTIONS, INSTANCE_SETTING_INDICES,
-        LOADER_ITEMS, OVERVIEW_ACTIONS, SETTINGS_CATEGORIES,
+        OVERVIEW_ACTIONS, SETTINGS_CATEGORIES,
     },
     App,
 };
@@ -493,6 +493,10 @@ impl App {
                 KeyCode::PageDown => {
                     picker.selected = (picker.selected + 10).min(picker.versions.len())
                 }
+                KeyCode::Char('n') if !picker.is_in_place => {
+                    let current = picker.target_id.clone().unwrap_or_default();
+                    self.editor = Some(Editor::new(EditKind::LoaderTargetId, current));
+                }
                 KeyCode::Enter if self.task.is_none() => {
                     let picker = self.loader_picker.take().unwrap();
                     let requested = picker
@@ -500,13 +504,45 @@ impl App {
                         .checked_sub(1)
                         .map(|i| picker.versions[i].version.clone());
                     let config = self.config.clone();
+                    let target = picker.target_id.clone();
                     self.work(super::state::WorkKind::Download, move |b| {
-                        let instance = b.install_selected_loader(
-                            &config,
-                            picker.kind,
-                            &picker.game,
-                            requested.as_deref(),
-                        )?;
+                        use crate::loader_catalog::InstallerKind;
+                        let instance = match picker.kind {
+                            InstallerKind::Fabric => b.install_loader_into(
+                                &config,
+                                Loader::Fabric,
+                                &picker.game,
+                                requested.as_deref(),
+                                target.as_deref(),
+                            )?,
+                            InstallerKind::Quilt => b.install_loader_into(
+                                &config,
+                                Loader::Quilt,
+                                &picker.game,
+                                requested.as_deref(),
+                                target.as_deref(),
+                            )?,
+                            InstallerKind::Forge => b.install_forge_into(
+                                &config,
+                                crate::forge::ForgeKind::Forge,
+                                &picker.game,
+                                requested.as_deref(),
+                                target.as_deref(),
+                            )?,
+                            InstallerKind::NeoForge => b.install_forge_into(
+                                &config,
+                                crate::forge::ForgeKind::NeoForge,
+                                &picker.game,
+                                requested.as_deref(),
+                                target.as_deref(),
+                            )?,
+                            InstallerKind::OptiFine => b.install_optifine_into(
+                                &config,
+                                &picker.game,
+                                requested.as_deref(),
+                                target.as_deref(),
+                            )?,
+                        };
                         Ok(tformat!(
                             "安装完成：{instance}，请前往本地版本启动",
                             instance = instance
@@ -660,12 +696,30 @@ impl App {
 
     fn key_play(&mut self, key: event::KeyEvent) {
         if self.focus == PaneFocus::Left {
-            let count = self.local_visible().len();
+            let rows = self.visible_instance_rows();
+            let count = rows.len();
             if move_cursor(&mut self.instance_sel, count, key.code) {
                 self.sync_selection_to_managed();
                 return;
             }
+            if let Some(super::state::InstanceListRow::GroupHeader { modded, .. }) =
+                rows.get(self.instance_sel).cloned()
+            {
+                if matches!(
+                    key.code,
+                    KeyCode::Enter | KeyCode::Char(' ') | KeyCode::Left | KeyCode::Right
+                ) {
+                    let idx = if modded { 0 } else { 1 };
+                    self.instance_group_collapsed[idx] = !self.instance_group_collapsed[idx];
+                    return;
+                }
+            }
             match key.code {
+                KeyCode::Char('c') if self.task.is_none() => {
+                    self.instance_cat_view = self.instance_cat_view.next();
+                    self.restore_instance_selection();
+                    self.sync_selection_to_managed();
+                }
                 KeyCode::Char(' ') => {
                     if let Some(id) = self.selected_instance() {
                         self.launch_instance(id);
@@ -1216,25 +1270,56 @@ impl App {
                 }
             }
             WorkbenchTab::Loaders => {
-                if move_cursor(&mut self.wb_loader_sel, LOADER_ITEMS.len(), key.code) {
+                if move_cursor(&mut self.wb_loader_sel, 7, key.code) {
                     return;
                 }
-                if key.code == KeyCode::Enter {
-                    if self.wb_loader_sel == 5 {
-                        if self.task.is_none() {
-                            self.editor =
-                                Some(Editor::new(EditKind::LocalOptiFineJar, String::new()));
+                match key.code {
+                    KeyCode::Enter => match self.wb_loader_sel {
+                        0 if self.task.is_none() => {
+                            self.file_picker = Some(super::file_picker::FilePickerModal::open(
+                                super::file_picker::FilePickPurpose::LocalOptiFineJar,
+                                &self.config.game_dir,
+                            ));
                         }
-                    } else {
-                        let kind = match self.wb_loader_sel {
-                            0 => crate::loader_catalog::InstallerKind::Fabric,
-                            1 => crate::loader_catalog::InstallerKind::Quilt,
-                            2 => crate::loader_catalog::InstallerKind::Forge,
-                            3 => crate::loader_catalog::InstallerKind::NeoForge,
-                            _ => crate::loader_catalog::InstallerKind::OptiFine,
-                        };
-                        self.choose_loader(kind, false);
+                        1 => self.trigger_overview_action(1),
+                        2..=6 => {
+                            let kind = match self.wb_loader_sel {
+                                2 => crate::loader_catalog::InstallerKind::Forge,
+                                3 => crate::loader_catalog::InstallerKind::NeoForge,
+                                4 => crate::loader_catalog::InstallerKind::OptiFine,
+                                5 => crate::loader_catalog::InstallerKind::Fabric,
+                                _ => crate::loader_catalog::InstallerKind::Quilt,
+                            };
+                            if let Some(id) = self.active_instance() {
+                                let (_, incompatible) = super::view::loader_row_state(
+                                    self.summaries.get(&id),
+                                    self.config.dual_instance_mode,
+                                    kind,
+                                );
+                                if let Some(conflict) = incompatible {
+                                    self.log(tformat!(
+                                        "与已安装的 {conflict} 不兼容；请先按 X 卸载 {conflict}，或在全局设置开启双实例分离模式",
+                                        conflict = conflict
+                                    ));
+                                    return;
+                                }
+                            }
+                            self.choose_loader(kind, false);
+                        }
+                        _ => {}
+                    },
+                    KeyCode::Char('x') | KeyCode::Delete if self.task.is_none() => {
+                        if let Some(id) = self.active_instance() {
+                            let res = crate::loader_mutation_service::remove_loader_in_place(
+                                &self.config,
+                                &id,
+                            );
+                            self.report(res);
+                            self.refresh_local_instances();
+                            self.sync_managed_data();
+                        }
                     }
+                    _ => {}
                 }
             }
         }
@@ -1379,7 +1464,7 @@ impl App {
                     _ => {}
                 }
             } else if self.settings_cat == 6 {
-                if move_cursor(&mut self.maintenance_sel, 3, key.code) {
+                if move_cursor(&mut self.maintenance_sel, 5, key.code) {
                     return;
                 }
                 if key.code == KeyCode::Enter {
@@ -1454,6 +1539,8 @@ impl App {
             || (self.task_popup && self.task.is_some())
             || self.modpack_browser.is_some()
             || self.loader_picker.is_some()
+            || self.file_picker.is_some()
+            || self.crash_modal.is_some()
     }
 
     pub(super) fn mouse(&mut self, event: MouseEvent) {
@@ -1535,6 +1622,13 @@ impl App {
                         HitTarget::WorkbenchTab(tab) => {
                             self.wb_tab = tab;
                             self.focus = PaneFocus::Right;
+                            return;
+                        }
+                        HitTarget::InstanceCategory(cat) => {
+                            self.instance_cat_view = cat;
+                            self.focus = PaneFocus::Left;
+                            self.restore_instance_selection();
+                            self.sync_selection_to_managed();
                             return;
                         }
                         HitTarget::LaunchNow => {

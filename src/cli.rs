@@ -168,6 +168,9 @@ fn parse(mut config: Config, raw: Vec<String>) -> Result<Options> {
                 config.isolated = arg == "--isolated";
                 isolated_override = Some(config.isolated);
             }
+            "--dual-instances" | "--single-instance" => {
+                config.dual_instance_mode = arg == "--dual-instances";
+            }
             "--snapshots" => snapshots = true,
             "--fullscreen" => {
                 config.fullscreen = true;
@@ -1183,28 +1186,34 @@ pub fn run(config: Config, raw: Vec<String>) -> Result<()> {
                 );
             }
             "fabric" | "quilt" => {
-                if !(2..=3).contains(&args.len()) {
-                    bail!("用法：{} <游戏版本> [加载器版本]", args[0]);
+                let (pos, target) = extract_target(&args[1..])?;
+                if !(1..=2).contains(&pos.len()) {
+                    bail!(
+                        "用法：{} <游戏版本> [加载器版本] [--target <实例ID>]",
+                        args[0]
+                    );
                 }
                 let loader = if args[0] == "fabric" {
                     Loader::Fabric
                 } else {
                     Loader::Quilt
                 };
-                let id = backend.install_loader(
+                let id = backend.install_loader_into(
                     &config,
                     loader,
-                    &args[1],
-                    args.get(2).map(String::as_str),
+                    pos[0],
+                    pos.get(1).copied(),
+                    target,
                 )?;
                 println!("实例已安装：{id}");
             }
             "optifine" => {
-                if !(2..=3).contains(&args.len()) {
-                    bail!("用法：optifine <游戏版本> [HD_U_发布号]");
+                let (pos, target) = extract_target(&args[1..])?;
+                if !(1..=2).contains(&pos.len()) {
+                    bail!("用法：optifine <游戏版本> [HD_U_发布号] [--target <实例ID>]");
                 }
                 let id =
-                    backend.install_optifine(&config, &args[1], args.get(2).map(String::as_str))?;
+                    backend.install_optifine_into(&config, pos[0], pos.get(1).copied(), target)?;
                 println!("实例已安装：{id}");
             }
             "optifine-local" => {
@@ -1220,19 +1229,24 @@ pub fn run(config: Config, raw: Vec<String>) -> Result<()> {
                 println!("实例已安装：{id}");
             }
             "forge" | "neoforge" => {
-                if !(2..=3).contains(&args.len()) {
-                    bail!("用法：{} <游戏版本> [加载器版本]", args[0]);
+                let (pos, target) = extract_target(&args[1..])?;
+                if !(1..=2).contains(&pos.len()) {
+                    bail!(
+                        "用法：{} <游戏版本> [加载器版本] [--target <实例ID>]",
+                        args[0]
+                    );
                 }
                 let kind = if args[0] == "forge" {
                     crate::forge::ForgeKind::Forge
                 } else {
                     crate::forge::ForgeKind::NeoForge
                 };
-                let id = backend.install_forge(
+                let id = backend.install_forge_into(
                     &config,
                     kind,
-                    &args[1],
-                    args.get(2).map(String::as_str),
+                    pos[0],
+                    pos.get(1).copied(),
+                    target,
                 )?;
                 println!("实例已安装：{id}");
             }
@@ -1249,6 +1263,22 @@ fn exact(args: &[String], expected: usize) -> Result<()> {
         bail!("参数数量不正确，使用 --help 查看帮助");
     }
     Ok(())
+}
+
+fn extract_target(raw: &[String]) -> Result<(Vec<&str>, Option<&str>)> {
+    let mut positional = Vec::new();
+    let mut target = None;
+    let mut i = 0;
+    while i < raw.len() {
+        if raw[i] == "--target" {
+            i += 1;
+            target = Some(raw.get(i).context("--target 缺少实例 ID")?.as_str());
+        } else {
+            positional.push(raw[i].as_str());
+        }
+        i += 1;
+    }
+    Ok((positional, target))
 }
 
 #[cfg(test)]

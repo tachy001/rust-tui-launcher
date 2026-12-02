@@ -2,6 +2,7 @@
 mod modals;
 mod pages;
 mod play;
+pub(in crate::ui) use play::loader_row_state;
 
 use super::{
     state::{HitTarget, PaneFocus, PrimaryPage, WorkbenchTab},

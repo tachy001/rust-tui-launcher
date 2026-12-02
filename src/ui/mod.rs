@@ -28,8 +28,9 @@ use crossterm::{
 use editor::Editor;
 use ratatui::{backend::CrosstermBackend, layout::Rect, Terminal};
 use state::{
-    ConfirmModal, DeviceCodeModal, HitTarget, InstanceSort, JavaPicker, LoaderPicker,
-    ModpackBrowser, PaneFocus, PrimaryPage, WorkKind, WorkbenchTab, SETTINGS, SETTING_GROUPS,
+    ConfirmModal, DeviceCodeModal, HitTarget, InstanceCategoryView, InstanceListRow, InstanceSort,
+    JavaPicker, LoaderPicker, ModpackBrowser, PaneFocus, PrimaryPage, WorkKind, WorkbenchTab,
+    SETTINGS, SETTING_GROUPS,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -55,6 +56,8 @@ pub(in crate::ui) struct App {
     pub instance_sel: usize,
     pub instance_query: String,
     pub instance_sort: InstanceSort,
+    pub instance_cat_view: InstanceCategoryView,
+    pub instance_group_collapsed: [bool; 2],
     pub managed_instance: Option<String>,
     pub wb_tab: WorkbenchTab,
     pub wb_overview_sel: usize,
@@ -127,6 +130,7 @@ pub(in crate::ui) struct App {
     pub editor: Option<Editor>,
     pub editor_instance: Option<String>,
     pub loader_picker: Option<LoaderPicker>,
+    pub pending_loader_target: Option<(Option<String>, bool)>,
     pub java_picker: Option<JavaPicker>,
     pub pending_java_scope: Option<String>,
     pub device_code: Option<DeviceCodeModal>,
@@ -179,6 +183,8 @@ impl App {
             instance_sel,
             instance_query: String::new(),
             instance_sort: InstanceSort::Recent,
+            instance_cat_view: InstanceCategoryView::Grouped,
+            instance_group_collapsed: [false, false],
             managed_instance,
             wb_tab: WorkbenchTab::Overview,
             wb_overview_sel: 0,
@@ -239,6 +245,7 @@ impl App {
             editor: None,
             editor_instance: None,
             loader_picker: None,
+            pending_loader_target: None,
             java_picker: None,
             pending_java_scope: None,
             device_code: None,
@@ -256,6 +263,7 @@ impl App {
             rx,
             hits: RefCell::new(Vec::new()),
         };
+        app.restore_instance_selection();
         app.sync_managed_data();
         app
     }
@@ -323,20 +331,102 @@ impl App {
     }
 
     pub(super) fn restore_instance_selection(&mut self) {
-        let visible: Vec<String> = self.local_visible().into_iter().cloned().collect();
-        if let Some(pos) = visible
+        let rows = self.visible_instance_rows();
+        if let Some(pos) = rows.iter().position(|row| {
+            matches!(row, InstanceListRow::Instance(id) if Some(id.as_str()) == self.managed_instance.as_deref())
+        }) {
+            self.instance_sel = pos;
+        } else if let Some(pos) = rows
             .iter()
-            .position(|id| Some(id.as_str()) == self.managed_instance.as_deref())
+            .position(|row| matches!(row, InstanceListRow::Instance(_)))
         {
             self.instance_sel = pos;
+            if let InstanceListRow::Instance(id) = &rows[pos] {
+                self.managed_instance = Some(id.clone());
+            }
         } else {
-            self.instance_sel = self.instance_sel.min(visible.len().saturating_sub(1));
-            self.managed_instance = visible.get(self.instance_sel).cloned();
+            self.instance_sel = self.instance_sel.min(rows.len().saturating_sub(1));
+        }
+    }
+
+    pub(super) fn is_instance_modded(&self, id: &str) -> bool {
+        self.summaries.get(id).is_some_and(|s| {
+            s.loader != crate::instance_summary_service::LoaderKind::Vanilla
+                || s.pack_name.is_some()
+        })
+    }
+
+    pub(super) fn visible_instance_rows(&self) -> Vec<InstanceListRow> {
+        let visible = self.local_visible();
+        match self.instance_cat_view {
+            InstanceCategoryView::All => visible
+                .into_iter()
+                .map(|id| InstanceListRow::Instance(id.clone()))
+                .collect(),
+            InstanceCategoryView::Modded => visible
+                .into_iter()
+                .filter(|id| self.is_instance_modded(id))
+                .map(|id| InstanceListRow::Instance(id.clone()))
+                .collect(),
+            InstanceCategoryView::Vanilla => visible
+                .into_iter()
+                .filter(|id| !self.is_instance_modded(id))
+                .map(|id| InstanceListRow::Instance(id.clone()))
+                .collect(),
+            InstanceCategoryView::Grouped => {
+                let mut modded = Vec::new();
+                let mut vanilla = Vec::new();
+                for id in visible {
+                    if self.is_instance_modded(id) {
+                        modded.push(id.clone());
+                    } else {
+                        vanilla.push(id.clone());
+                    }
+                }
+                let mut rows = Vec::new();
+                if !modded.is_empty() {
+                    let collapsed = self.instance_group_collapsed[0];
+                    rows.push(InstanceListRow::GroupHeader {
+                        modded: true,
+                        count: modded.len(),
+                        collapsed,
+                    });
+                    if !collapsed {
+                        rows.extend(modded.into_iter().map(InstanceListRow::Instance));
+                    }
+                }
+                if !vanilla.is_empty() {
+                    let collapsed = self.instance_group_collapsed[1];
+                    rows.push(InstanceListRow::GroupHeader {
+                        modded: false,
+                        count: vanilla.len(),
+                        collapsed,
+                    });
+                    if !collapsed {
+                        rows.extend(vanilla.into_iter().map(InstanceListRow::Instance));
+                    }
+                }
+                rows
+            }
         }
     }
 
     pub(super) fn sync_selection_to_managed(&mut self) {
-        let next = self.selected_instance();
+        let next = self.selected_instance().or_else(|| {
+            self.visible_instance_rows()
+                .into_iter()
+                .find_map(|row| match row {
+                    InstanceListRow::Instance(id) => Some(id),
+                    InstanceListRow::GroupHeader { .. } => None,
+                })
+        });
+        if self.selected_instance().is_none() && next.is_some() {
+            if let Some(pos) = self.visible_instance_rows().iter().position(
+                |row| matches!(row, InstanceListRow::Instance(id) if Some(id) == next.as_ref()),
+            ) {
+                self.instance_sel = pos;
+            }
+        }
         if next != self.managed_instance {
             self.managed_instance = next;
             self.mod_search = None;
@@ -487,9 +577,10 @@ impl App {
     }
 
     pub(super) fn selected_instance(&self) -> Option<String> {
-        self.local_visible()
-            .get(self.instance_sel)
-            .map(|id| (*id).clone())
+        match self.visible_instance_rows().get(self.instance_sel) {
+            Some(InstanceListRow::Instance(id)) => Some(id.clone()),
+            _ => None,
+        }
     }
 
     pub(super) fn active_instance(&self) -> Option<String> {
@@ -589,6 +680,7 @@ impl App {
             18 => c.patch_natives.to_string(),
             19 => c.auto_memory.to_string(),
             20 => c.min_memory_mb.to_string(),
+            21 => c.dual_instance_mode.to_string(),
             _ => String::new(),
         }
     }
@@ -601,12 +693,16 @@ impl App {
                     game,
                     versions,
                 } => {
+                    let (target_id, is_in_place) =
+                        self.pending_loader_target.take().unwrap_or((None, false));
                     self.task_handoff = true;
                     self.loader_picker = Some(LoaderPicker {
                         kind,
                         game,
                         versions,
                         selected: 0,
+                        target_id,
+                        is_in_place,
                     });
                 }
                 Message::JavaRuntimes(runtimes) => {

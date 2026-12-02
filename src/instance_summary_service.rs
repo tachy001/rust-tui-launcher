@@ -47,7 +47,7 @@ pub fn summarize_all(config: &Config, ids: &[String]) -> HashMap<String, Instanc
 
 pub fn summarize(root: &std::path::Path, id: &str) -> Option<InstanceSummary> {
     let resolved = version::resolve(root, id).ok()?;
-    let mc_version = resolved.chain.first().cloned().unwrap_or_default();
+    let mc_version = version::base_mc_version(&resolved);
     let meta = &resolved.meta;
     let java_major = meta
         .pointer("/javaVersion/majorVersion")

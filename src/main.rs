@@ -6,6 +6,7 @@ mod asset_layout;
 mod asset_service;
 mod auth;
 mod backend;
+mod base_store_service;
 mod browser_login_service;
 mod bundled_artifact;
 mod classpath_service;

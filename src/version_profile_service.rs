@@ -17,6 +17,7 @@ impl VersionProfileDecoder {
         for key in [
             "id",
             "inheritsFrom",
+            "tuiMcBase",
             "jar",
             "mainClass",
             "minecraftArguments",
@@ -28,6 +29,9 @@ impl VersionProfileDecoder {
                     bail!("字段 {key} 必须为字符串");
                 }
             }
+        }
+        if let Some(base) = object.get("tuiMcBase").and_then(Value::as_str) {
+            crate::metadata::valid_id(base).context("字段 tuiMcBase 不是有效版本名称")?;
         }
         for key in ["assetIndex", "logging", "javaVersion"] {
             if let Some(value) = optional(&mut object, key) {

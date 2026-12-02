@@ -158,9 +158,41 @@ pub(super) enum ModalAction {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum InstanceCategoryView {
+    Grouped,
+    Modded,
+    Vanilla,
+    All,
+}
+
+impl InstanceCategoryView {
+    pub const ALL: [Self; 4] = [Self::Grouped, Self::Modded, Self::Vanilla, Self::All];
+
+    pub fn next(self) -> Self {
+        match self {
+            Self::Grouped => Self::Modded,
+            Self::Modded => Self::Vanilla,
+            Self::Vanilla => Self::All,
+            Self::All => Self::Grouped,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum InstanceListRow {
+    GroupHeader {
+        modded: bool,
+        count: usize,
+        collapsed: bool,
+    },
+    Instance(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum HitTarget {
     Page(PrimaryPage),
     WorkbenchTab(WorkbenchTab),
+    InstanceCategory(InstanceCategoryView),
     FocusPane(PaneFocus),
     LaunchNow,
     ListArea {
@@ -189,6 +221,8 @@ pub(super) struct LoaderPicker {
     pub game: String,
     pub versions: Vec<crate::loader_catalog::LoaderVersion>,
     pub selected: usize,
+    pub target_id: Option<String>,
+    pub is_in_place: bool,
 }
 
 pub(super) struct JavaPicker {
@@ -337,21 +371,6 @@ pub(super) const ACCOUNT_ACTIONS: [(&str, &str, &str); 7] = [
     ("×", "移除所选账户", "D · 删除账户记录并清除本机关联令牌"),
 ];
 
-pub(super) const LOADER_ITEMS: [(&str, &str); 6] = [
-    (
-        "Fabric",
-        "轻量、更新迅速的现代 Mod 加载器，适合主流新版本。",
-    ),
-    ("Quilt", "兼容绝大多数 Fabric 模组的社区分支加载器。"),
-    ("Forge", "历史悠久、经典大型整合包生态最丰富的加载器。"),
-    ("NeoForge", "Forge 现代社区演进分支，1.20.1+ 模组主流选择。"),
-    ("OptiFine", "画质细节调节、性能优化与光影包支持组件。"),
-    (
-        "本地 OptiFine",
-        "从本地下载的 OptiFine 安装包 .jar 混装或独立安装。",
-    ),
-];
-
 pub(super) const SETTINGS_CATEGORIES: [(&str, &str); 7] = [
     (
         "游戏与启动",
@@ -369,7 +388,7 @@ pub(super) const SETTINGS_CATEGORIES: [(&str, &str); 7] = [
         "通用与语言",
         "界面多语言切换、默认离线名称、游戏根目录与应用 ID",
     ),
-    ("全部设置", "在同一列表中浏览与修改所有 21 项启动器全局参数"),
+    ("全部设置", "在同一列表中浏览与修改所有 22 项启动器全局参数"),
     ("实例回收站", "查看已移除的游戏实例并原位恢复或彻底删除"),
     (
         "缓存与诊断",
@@ -378,7 +397,7 @@ pub(super) const SETTINGS_CATEGORIES: [(&str, &str); 7] = [
 ];
 
 pub(super) const SETTING_GROUPS: [&[usize]; 4] = [
-    &[19, 2, 20, 4, 8, 9, 13, 14, 17, 15],
+    &[19, 2, 20, 4, 21, 8, 9, 13, 14, 17, 15],
     &[1, 18, 5, 6],
     &[11, 7, 12],
     &[16, 0, 3, 10],
@@ -387,7 +406,7 @@ pub(super) const SETTING_GROUPS: [&[usize]; 4] = [
 pub(super) const INSTANCE_SETTING_INDICES: [usize; 14] =
     [1, 19, 2, 20, 4, 8, 9, 13, 14, 17, 15, 5, 6, 18];
 
-pub(super) const SETTINGS: [&str; 21] = [
+pub(super) const SETTINGS: [&str; 22] = [
     "离线用户名",
     "Java 路径（auto 自动匹配）",
     "最大内存 / MB",
@@ -409,6 +428,7 @@ pub(super) const SETTINGS: [&str; 21] = [
     "本地库兼容修补（true / false）",
     "自动分配内存（false 使用最大内存设置）",
     "最小内存 / MB（0 由 Java 决定）",
+    "双实例分离模式（false 默认单实例 / true 原版与 Mod 分离）",
 ];
 
 pub(super) fn move_cursor(cursor: &mut usize, count: usize, code: KeyCode) -> bool {

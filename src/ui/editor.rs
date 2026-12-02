@@ -31,6 +31,7 @@ pub(super) enum EditKind {
     ServerAddress,
     ExportDiagnosis,
     CommandPalette,
+    LoaderTargetId,
 }
 
 pub(super) struct Editor {

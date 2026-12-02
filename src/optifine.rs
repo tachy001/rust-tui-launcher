@@ -304,11 +304,12 @@ impl Backend {
             |bytes| catalog(bytes, game),
         )
     }
-    pub(crate) fn install_optifine(
+    pub(crate) fn install_optifine_into(
         &self,
         config: &Config,
         game: &str,
         requested: Option<&str>,
+        target_id: Option<&str>,
     ) -> Result<String> {
         let versions = self.optifine_versions(game)?;
         let chosen = if let Some(requested) = requested {
@@ -319,8 +320,10 @@ impl Backend {
             versions.first()
         }
         .context("没有匹配的 OptiFine 版本")?;
-        let remote = self.remote_version(game)?;
-        self.install(config, &remote)?;
+        self.ensure_vanilla_base(config, game)?;
+        if config.dual_instance_mode && target_id.is_none() {
+            self.ensure_vanilla_instance_from_base(config, game)?;
+        }
         let root = config.root()?;
         let path = root.join("tui-mc-optifine/downloads").join(format!(
             "{}_{}-installer.jar",
@@ -337,7 +340,21 @@ impl Backend {
             size: None,
             alternatives: vec![],
         })?;
-        self.install_optifine_local_source(config, game, &path, None, Some(chosen))
+        let default_id = format!("{}-OptiFine_{}", game, chosen.identity.version());
+        let resolved_target = crate::loader_mutation_service::resolve_install_target_id(
+            &root,
+            config.dual_instance_mode,
+            game,
+            &default_id,
+            target_id,
+        )?;
+        self.install_optifine_local_source(
+            config,
+            game,
+            &path,
+            Some(&resolved_target),
+            Some(chosen),
+        )
     }
     pub(crate) fn install_optifine_local(
         &self,
@@ -371,23 +388,55 @@ impl Backend {
             bail!("下载的 OptiFine 身份与所选版本不符，未运行补丁器");
         }
         let default = format!("{parent}-OptiFine-{}", info.identity.version());
-        let id = id.unwrap_or(&default);
+        let id = id.unwrap_or_else(|| {
+            if !config.dual_instance_mode
+                && config.root().is_ok_and(|r| {
+                    r.join("versions")
+                        .join(parent)
+                        .join(format!("{parent}.json"))
+                        .is_file()
+                })
+            {
+                parent
+            } else {
+                &default
+            }
+        });
         valid_id(id)?;
         let root = config.root()?;
+        if id == parent {
+            let _ = crate::base_store_service::adopt_existing_vanilla_if_present(
+                &root,
+                parent,
+                &self.control,
+            );
+        }
         let mut mutation = crate::instance_service::InstanceMutation::begin(&root, id)?;
-        let resolved = mutation.resolve(parent)?;
-        compatibility(&resolved.meta, &info)?;
-        let client = root
+        let resolved = if root
             .join("versions")
-            .join(&resolved.jar_id)
-            .join(format!("{}.jar", resolved.jar_id));
+            .join(parent)
+            .join(format!("{parent}.json"))
+            .is_file()
+        {
+            mutation.resolve(parent)?
+        } else {
+            let base_json = crate::base_store_service::base_json_path(&root, parent);
+            let raw: Value = serde_json::from_slice(&fs::read(&base_json)?)?;
+            crate::version::ResolvedVersion {
+                meta: raw,
+                jar_id: parent.to_owned(),
+                chain: vec![parent.to_owned()],
+            }
+        };
+        compatibility(&resolved.meta, &info)?;
+        let client = crate::version::client_jar_path(&root, &resolved.jar_id);
         let client_info =
             crate::game_java_service::JarClientVersionSource.read(&client, &self.control)?;
+        let resolved_base = crate::version::base_mc_version(&resolved);
         let base = client_info
             .version
             .as_deref()
-            .or_else(|| resolved.chain.first().map(String::as_str))
-            .context("无法识别 OptiFine 的基础游戏版本")?;
+            .unwrap_or(resolved_base.as_str());
         if normal_game(base) != normal_game(&info.identity.game) {
             bail!(
                 "OptiFine 安装包适用于 {}，父实例为 {base}",
@@ -467,7 +516,48 @@ impl Backend {
         } else {
             None
         };
-        let child = profile(id, parent, &resolved.meta, &info, core, wrapper)?;
+        let child = if id == parent {
+            let overlay = profile(
+                "__tui_mc_optifine_tmp",
+                parent,
+                &resolved.meta,
+                &info,
+                core,
+                wrapper,
+            )?;
+            let parent_json = root
+                .join("versions")
+                .join(parent)
+                .join(format!("{parent}.json"));
+            let merged_overlay = fs::read(&parent_json)
+                .ok()
+                .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+                .filter(|v| v.get("tuiMcBase").is_some_and(|b| !b.is_null()))
+                .map(|existing| crate::version::merge(&existing, &overlay))
+                .unwrap_or(overlay);
+            crate::loader_mutation_service::build_base_backed_profile(
+                &root,
+                id,
+                &resolved.jar_id,
+                merged_overlay,
+            )?
+        } else {
+            let mut c = profile(id, parent, &resolved.meta, &info, core, wrapper)?;
+            if !root
+                .join("versions")
+                .join(parent)
+                .join(format!("{parent}.json"))
+                .is_file()
+            {
+                c = crate::loader_mutation_service::build_base_backed_profile(
+                    &root,
+                    id,
+                    &resolved.jar_id,
+                    c,
+                )?;
+            }
+            c
+        };
         self.install_profile_with_session(config, id, child, &mut mutation)?;
         self.log(format!("OptiFine {} 已安装：{id}", info.identity.version()));
         Ok(id.into())

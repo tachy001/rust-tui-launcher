@@ -1,13 +1,38 @@
 use crate::metadata::{safe_path, valid_id};
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
-use std::{collections::HashSet, fs, io::Read, path::Path};
+use std::{
+    collections::HashSet,
+    fs,
+    io::Read,
+    path::{Path, PathBuf},
+};
 
 #[derive(Debug)]
 pub struct ResolvedVersion {
     pub meta: Value,
     pub jar_id: String,
     pub chain: Vec<String>,
+}
+
+pub fn client_jar_path(root: &Path, jar_id: &str) -> PathBuf {
+    let base = crate::base_store_service::base_jar_path(root, jar_id);
+    if base.is_file() {
+        base
+    } else {
+        root.join("versions")
+            .join(jar_id)
+            .join(format!("{jar_id}.jar"))
+    }
+}
+
+pub fn base_mc_version(resolved: &ResolvedVersion) -> String {
+    resolved.meta["tuiMcBase"]
+        .as_str()
+        .or_else(|| resolved.meta["clientVersion"].as_str())
+        .or_else(|| resolved.chain.first().map(String::as_str))
+        .unwrap_or_default()
+        .to_owned()
 }
 pub fn resolve(root: &Path, id: &str) -> Result<ResolvedVersion> {
     resolve_guarded(root, id, None, |_| Ok(()))
@@ -63,14 +88,77 @@ fn resolve_inner(
             .with_context(|| format!("版本 {id} JSON 损坏：{}", path.display()))?
     };
     let child = crate::version_profile_service::VersionProfileDecoder.decode(child, id)?;
-    let mut resolved = if let Some(parent) = child["inheritsFrom"].as_str() {
-        let mut base = resolve_inner(root, parent, seen, candidate, guard)?;
-        base.meta = merge(&base.meta, &child);
-        base.chain.push(id.to_owned());
-        if child.pointer("/downloads/client").is_some() {
-            base.jar_id = id.to_owned();
+    let mut resolved = if let Some(base_mc) = child["tuiMcBase"].as_str() {
+        valid_id(base_mc)?;
+        let shared_base = crate::base_store_service::base_json_path(root, base_mc);
+        let base_meta = if shared_base.is_file() {
+            let bytes = fs::read(&shared_base).with_context(|| {
+                format!("无法读取共享原版底包 {base_mc}：{}", shared_base.display())
+            })?;
+            let raw: Value = serde_json::from_slice(&bytes)
+                .with_context(|| format!("共享原版底包 {base_mc} JSON 损坏"))?;
+            crate::version_profile_service::VersionProfileDecoder.decode(raw, base_mc)?
+        } else if base_mc != id {
+            let base = resolve_inner(root, base_mc, seen, candidate, guard)?;
+            base.meta
+        } else {
+            bail!("缺少共享原版底包 {base_mc}，请先检查或修复实例");
+        };
+        let mut meta = merge(&base_meta, &child);
+        if let Some(obj) = meta.as_object_mut() {
+            obj.remove("inheritsFrom");
+            obj.insert("tuiMcBase".into(), json!(base_mc));
         }
-        base
+        let jar_id = if child.pointer("/downloads/client").is_some() {
+            id.to_owned()
+        } else {
+            base_mc.to_owned()
+        };
+        let chain = if base_mc == id {
+            vec![id.to_owned()]
+        } else {
+            vec![base_mc.to_owned(), id.to_owned()]
+        };
+        ResolvedVersion {
+            meta,
+            jar_id,
+            chain,
+        }
+    } else if let Some(parent) = child["inheritsFrom"].as_str() {
+        let shared_base = crate::base_store_service::base_json_path(root, parent);
+        let parent_version_json = root
+            .join("versions")
+            .join(parent)
+            .join(format!("{parent}.json"));
+        let parent_is_mutated = fs::read(&parent_version_json)
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+            .is_some_and(|v| v.get("tuiMcBase").is_some_and(|b| !b.is_null()));
+        if shared_base.is_file() && (!parent_version_json.is_file() || parent_is_mutated) {
+            let bytes = fs::read(&shared_base)?;
+            let raw: Value = serde_json::from_slice(&bytes)?;
+            let base_meta =
+                crate::version_profile_service::VersionProfileDecoder.decode(raw, parent)?;
+            let meta = merge(&base_meta, &child);
+            let jar_id = if child.pointer("/downloads/client").is_some() {
+                id.to_owned()
+            } else {
+                parent.to_owned()
+            };
+            ResolvedVersion {
+                meta,
+                jar_id,
+                chain: vec![parent.to_owned(), id.to_owned()],
+            }
+        } else {
+            let mut base = resolve_inner(root, parent, seen, candidate, guard)?;
+            base.meta = merge(&base.meta, &child);
+            base.chain.push(id.to_owned());
+            if child.pointer("/downloads/client").is_some() {
+                base.jar_id = id.to_owned();
+            }
+            base
+        }
     } else {
         ResolvedVersion {
             meta: child.clone(),

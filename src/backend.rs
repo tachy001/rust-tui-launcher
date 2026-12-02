@@ -70,6 +70,15 @@ pub enum Message {
         crash_summary: Option<String>,
     },
 }
+pub(crate) fn download_entry_for(entry: &Value, dest: &Path) -> Result<Download> {
+    download_entry(entry, dest)
+}
+pub(crate) fn allowed_lib(lib: &Value) -> bool {
+    allowed(lib)
+}
+pub(crate) fn lib_artifacts(lib: &Value) -> Result<Vec<(Value, bool)>> {
+    artifacts(lib)
+}
 fn download_entry(entry: &Value, dest: &Path) -> Result<Download> {
     let sha1 = match entry.get("sha1") {
         None | Some(Value::Null) => None,
@@ -227,7 +236,13 @@ impl Backend {
         self.fetch(&remote.url, &json_path, Some(&remote.sha1))?;
         let profile: Value =
             serde_json::from_slice(&fs::read(json_path)?).context("版本元数据格式错误")?;
-        self.install_profile_with_session(config, &remote.id, profile, &mut mutation)
+        self.install_profile_with_session(config, &remote.id, profile, &mut mutation)?;
+        let _ = crate::base_store_service::adopt_existing_vanilla_if_present(
+            &root,
+            &remote.id,
+            &self.control,
+        );
+        Ok(())
     }
     pub fn repair(&self, config: &Config, id: &str) -> Result<()> {
         self.control.check()?;
@@ -307,10 +322,7 @@ impl Backend {
         self.log("校验客户端与依赖库");
         prepare_client(
             &meta["downloads"]["client"],
-            &root
-                .join("versions")
-                .join(&resolved.jar_id)
-                .join(format!("{}.jar", resolved.jar_id)),
+            &crate::version::client_jar_path(&root, &resolved.jar_id),
         )?;
         let libs = meta["libraries"].as_array().context("版本缺少 libraries")?;
         let mut downloads = vec![];
@@ -423,10 +435,7 @@ impl Backend {
         let quick_play = crate::launch_options::QuickPlayTarget::from_config(&config)?;
         let meta = &resolved.meta;
         self.log(format!("版本链：{}", resolved.chain.join(" → ")));
-        let jar = root
-            .join("versions")
-            .join(&resolved.jar_id)
-            .join(format!("{}.jar", resolved.jar_id));
+        let jar = crate::version::client_jar_path(&root, &resolved.jar_id);
         if !jar.is_file() {
             bail!("客户端缺失，请先安装");
         }
@@ -770,11 +779,8 @@ impl Backend {
         )?;
         self.control.check()?;
         let log_path = game_dir.join("tui-mc-game.log");
-        let builtin_versions = crate::fabric_check::builtins(
-            meta,
-            resolved.chain.first().context("版本链为空")?,
-            Some(runtime.major()),
-        );
+        let base_mc = crate::version::base_mc_version(&resolved);
+        let builtin_versions = crate::fabric_check::builtins(meta, &base_mc, Some(runtime.major()));
         if builtin_versions.contains_key("fabricloader") {
             crate::fabric_check::audit(
                 &crate::fabric_check::active_paths(&config, id)?,
@@ -785,13 +791,10 @@ impl Backend {
         let language = crate::language_service::GameLanguage::parse(&config.game_language)?
             .resolve(&config.language)?;
         if language.enabled() {
-            if let Some(code) =
-                language.for_version(resolved.chain.first().context("版本链为空")?, meta)
-            {
+            if let Some(code) = language.for_version(&base_mc, meta) {
                 let options = crate::language_service::GameOptionsService;
                 if crate::language_service::GameLanguage::requires_legacy_resource_check(
-                    resolved.chain.first().context("版本链为空")?,
-                    meta,
+                    &base_mc, meta,
                 ) && !options.legacy_language_available(&jar, &index, &code)?
                 {
                     self.log(format!(

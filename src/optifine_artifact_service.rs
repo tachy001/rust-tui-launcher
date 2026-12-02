@@ -216,10 +216,7 @@ impl<'a> OptiFineArtifactService<'a> {
                 if !info.patcher {
                     bail!("OptiFine 安装包缺少补丁器");
                 }
-                let client = root
-                    .join("versions")
-                    .join(&origin.jar_id)
-                    .join(format!("{}.jar", origin.jar_id));
+                let client = crate::version::client_jar_path(root, &origin.jar_id);
                 if !optifine_archive::digest(&client, self.control)?
                     .eq_ignore_ascii_case(&origin.client_sha1)
                 {

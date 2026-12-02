@@ -188,10 +188,7 @@ impl<'a> GameJavaResolver<'a> {
                 },
             });
         }
-        let jar = root
-            .join("versions")
-            .join(&version.jar_id)
-            .join(format!("{}.jar", version.jar_id));
+        let jar = crate::version::client_jar_path(root, &version.jar_id);
         let loaded = self.source.read(&jar, control);
         control.check()?;
         let info = loaded?;
@@ -200,7 +197,7 @@ impl<'a> GameJavaResolver<'a> {
             (major, "客户端 version.json")
         } else if let Some(major) = info.version.as_deref().and_then(release_java) {
             (major, "客户端内置版本号")
-        } else if let Some(major) = version.chain.first().and_then(|v| release_java(v)) {
+        } else if let Some(major) = release_java(&crate::version::base_mc_version(version)) {
             (major, "原版继承版本号")
         } else if let Some(major) = component_java(component.as_deref()) {
             (major, "Java 组件")

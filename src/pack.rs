@@ -212,7 +212,10 @@ impl Backend {
         }
         let root = config.root()?;
         let resolved = crate::version::resolve(&root, id)?;
-        let minecraft = resolved.chain.first().context("实例版本链为空")?;
+        let minecraft = crate::version::base_mc_version(&resolved);
+        if minecraft.is_empty() {
+            bail!("实例版本链为空");
+        }
         let mut dependencies = serde_json::Map::new();
         dependencies.insert("minecraft".into(), json!(minecraft));
         for lib in resolved.meta["libraries"].as_array().into_iter().flatten() {
@@ -461,42 +464,47 @@ impl Backend {
             overrides.push((priority, i, dest));
         }
         self.log(format!("导入整合包 {} · Minecraft {minecraft}", pack.name));
-        let parent = if let Some((kind, version)) = loader {
+        self.ensure_vanilla_base(config, minecraft)?;
+        let loader_overlay = if let Some((kind, version)) = loader {
             match kind.as_str() {
-                "fabric-loader" => {
-                    self.install_loader(config, Loader::Fabric, minecraft, Some(version))?
+                "fabric-loader" => Some(
+                    self.fetch_loader_overlay(&root, Loader::Fabric, minecraft, Some(version))?
+                        .1,
+                ),
+                "quilt-loader" => Some(
+                    self.fetch_loader_overlay(&root, Loader::Quilt, minecraft, Some(version))?
+                        .1,
+                ),
+                "forge" | "neoforge" => {
+                    let fk = if kind == "forge" {
+                        crate::forge::ForgeKind::Forge
+                    } else {
+                        crate::forge::ForgeKind::NeoForge
+                    };
+                    let mut tmp_cfg = config.clone();
+                    tmp_cfg.dual_instance_mode = false;
+                    let tmp_id = format!("__tui_mc_pack_tmp_{}", std::process::id());
+                    let _ = self.install_forge_into(
+                        &tmp_cfg,
+                        fk,
+                        minecraft,
+                        Some(version),
+                        Some(&tmp_id),
+                    )?;
+                    let tmp_json = root
+                        .join("versions")
+                        .join(&tmp_id)
+                        .join(format!("{tmp_id}.json"));
+                    let val: serde_json::Value = serde_json::from_slice(&fs::read(&tmp_json)?)?;
+                    let _ = fs::remove_dir_all(root.join("versions").join(&tmp_id));
+                    Some(val)
                 }
-                "quilt-loader" => {
-                    self.install_loader(config, Loader::Quilt, minecraft, Some(version))?
-                }
-                "forge" => self.install_forge(
-                    config,
-                    crate::forge::ForgeKind::Forge,
-                    minecraft,
-                    Some(version),
-                )?,
-                "neoforge" => self.install_forge(
-                    config,
-                    crate::forge::ForgeKind::NeoForge,
-                    minecraft,
-                    Some(version),
-                )?,
                 _ => unreachable!(),
             }
         } else {
-            if root
-                .join("versions")
-                .join(minecraft)
-                .join(format!("{minecraft}.json"))
-                .is_file()
-            {
-                self.repair(config, minecraft)?;
-            } else {
-                let remote = self.remote_version(minecraft)?;
-                self.install(config, &remote)?;
-            }
-            minecraft.clone()
+            None
         };
+        let parent = minecraft.clone();
         fs::create_dir_all(&game_dir)?;
         // A manifest marks an incomplete import so failure never looks like a ready instance.
         let pending = game_dir.join("tui-mc-import-pending.json");
@@ -547,7 +555,15 @@ impl Backend {
             pack.source_format.clone(),
             tracked.into_values().collect(),
         )?;
-        let profile = json!({"id":id,"inheritsFrom":parent,"tuiMcIsolated":true,"tuiMcPack":{"name":pack.name,"format":pack.source_format}});
+        let mut profile = if let Some(overlay) = loader_overlay {
+            crate::loader_mutation_service::build_base_backed_profile(
+                &root, &id, minecraft, overlay,
+            )?
+        } else {
+            json!({"id": id, "tuiMcBase": parent})
+        };
+        profile["tuiMcIsolated"] = json!(true);
+        profile["tuiMcPack"] = json!({"name": pack.name, "format": pack.source_format});
         atomic_write(
             &game_dir.join(format!("{id}.json")),
             &serde_json::to_vec_pretty(&profile)?,

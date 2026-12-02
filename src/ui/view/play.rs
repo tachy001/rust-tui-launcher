@@ -2,8 +2,8 @@ use super::{instance_display, render_selectable_list, AccountExt, SelectList};
 use crate::localization::tr;
 use crate::ui::{
     state::{
-        HitTarget, PaneFocus, WorkbenchTab, INSTANCE_SETTING_INDICES, LOADER_ITEMS,
-        OVERVIEW_ACTIONS, SETTINGS,
+        HitTarget, InstanceCategoryView, InstanceListRow, PaneFocus, WorkbenchTab,
+        INSTANCE_SETTING_INDICES, OVERVIEW_ACTIONS, SETTINGS,
     },
     theme::{
         bold, card_block, clip_str, display_width, divider, fg, loader_badge, loader_badge_for,
@@ -36,7 +36,7 @@ pub(super) fn setting_hint(raw: &str) -> Option<String> {
 }
 
 pub(super) fn is_bool_setting(index: usize) -> bool {
-    matches!(index, 4 | 12 | 13 | 18 | 19)
+    matches!(index, 4 | 12 | 13 | 18 | 19 | 21)
 }
 
 pub(super) fn format_setting_row(
@@ -101,17 +101,63 @@ pub(super) fn draw_play(f: &mut Frame, app: &App, area: Rect) {
 
 fn draw_instance_list_pane(f: &mut Frame, app: &App, area: Rect, focused: bool) {
     let visible = app.local_visible();
-    let count = visible.len();
-    let pos_tag = if count > 0 {
-        format!(" {}/{} ", app.instance_sel.min(count - 1) + 1, count)
+    let rows = app.visible_instance_rows();
+    let total_count = visible.len();
+    let row_count = rows.len();
+    let modded_count = visible
+        .iter()
+        .filter(|id| app.is_instance_modded(id))
+        .count();
+    let vanilla_count = total_count.saturating_sub(modded_count);
+    let pos_tag = if row_count > 0 {
+        format!(
+            " {}/{} ",
+            app.instance_sel.min(row_count - 1) + 1,
+            row_count
+        )
     } else {
         " 0/0 ".into()
     };
-    let block = panel_block(format!("{} ({count})", tr("实例列表")), focused)
+    let block = panel_block(format!("{} ({total_count})", tr("实例列表")), focused)
         .title_bottom(Line::styled(pos_tag, fg(MUTED)).right_aligned())
         .padding(Padding::horizontal(1));
     let inner = block.inner(area);
     f.render_widget(block, area);
+
+    let [cat_area, rest_area] =
+        Layout::vertical([Constraint::Length(1), Constraint::Min(3)]).areas(inner);
+    let mut cat_spans = Vec::new();
+    let mut x = cat_area.x;
+    for (idx, cat) in InstanceCategoryView::ALL.iter().enumerate() {
+        let active = app.instance_cat_view == *cat;
+        let label = match cat {
+            InstanceCategoryView::Grouped => format!(" {} ", tr("分组")),
+            InstanceCategoryView::Modded => format!(" {} {modded_count} ", tr("Mod 版")),
+            InstanceCategoryView::Vanilla => format!(" {} {vanilla_count} ", tr("原版")),
+            InstanceCategoryView::All => format!(" {} ", tr("全部")),
+        };
+        let w = display_width(&label) as u16;
+        if x.saturating_add(w) <= cat_area.x.saturating_add(cat_area.width) {
+            app.hits.borrow_mut().push((
+                Rect::new(x, cat_area.y, w, 1),
+                HitTarget::InstanceCategory(*cat),
+            ));
+        }
+        x = x.saturating_add(w).saturating_add(1);
+        cat_spans.push(Span::styled(
+            label,
+            if active {
+                bold(CANVAS_BG).bg(ACCENT)
+            } else {
+                fg(SUBTEXT).bg(CARD_BG)
+            },
+        ));
+        if idx + 1 < InstanceCategoryView::ALL.len() {
+            cat_spans.push(Span::raw(" "));
+        }
+    }
+    cat_spans.push(Span::styled(format!("  C {}", tr("切视图")), fg(DIM)));
+    f.render_widget(Paragraph::new(Line::from(cat_spans)), cat_area);
 
     let filter_left = if app.instance_query.is_empty() {
         Line::from(vec![
@@ -131,73 +177,119 @@ fn draw_instance_list_pane(f: &mut Frame, app: &App, area: Rect, focused: bool) 
     };
     let list_area = render_panel_toolbar(
         f,
-        inner,
+        rest_area,
         filter_left,
         Some(Line::styled(tr("Space 启动"), fg(ACCENT))),
     );
 
+    let grouped = app.instance_cat_view == InstanceCategoryView::Grouped;
     let row_w = list_area.width.saturating_sub(3) as usize;
-    let items: Vec<ListItem> = visible
+    let items: Vec<ListItem> = rows
         .iter()
-        .map(|id| {
-            let title = instance_display(app, id);
-            let (loader, l_color) = app
-                .summaries
-                .get(*id)
-                .map(|s| loader_badge_for(s.loader))
-                .unwrap_or_else(|| loader_badge(id));
-            let badge = format!("[{loader}]");
-            let is_pinned = app.instance_metas.get(*id).is_some_and(|m| m.pinned);
-            let is_last = app.config.last_version.as_deref() == Some(id.as_str());
-            let star = if is_pinned {
-                "◆ "
-            } else if is_last {
-                "★ "
-            } else {
-                ""
-            };
-            let star_color = if is_pinned { INFO } else { WARN };
-            let title_budget =
-                row_w.saturating_sub(display_width(&badge) + display_width(star) + 2);
-            let clipped_title = clip_str(&title, title_budget);
-            let gap = row_w.saturating_sub(
-                display_width(star) + display_width(&clipped_title) + display_width(&badge),
-            );
+        .map(|row| match row {
+            InstanceListRow::GroupHeader {
+                modded,
+                count,
+                collapsed,
+            } => {
+                let arrow = if *collapsed { "▶" } else { "▼" };
+                let (icon, title, color, sub) = if *modded {
+                    (
+                        "◈",
+                        format!("{} ({count})", tr("Mod 版与整合包")),
+                        INFO,
+                        tr("  Fabric / Quilt / Forge / NeoForge / 整合包实例"),
+                    )
+                } else {
+                    (
+                        "■",
+                        format!("{} ({count})", tr("纯净原版")),
+                        ACCENT,
+                        tr("  官方原版核心实例"),
+                    )
+                };
+                let hint = if *collapsed {
+                    format!("[{}]", tr("Enter 展开"))
+                } else {
+                    format!("[{}]", tr("Enter 折叠"))
+                };
+                let head_left = format!("{arrow} {icon} {title}");
+                let gap = row_w.saturating_sub(display_width(&head_left) + display_width(&hint));
+                ListItem::new(vec![
+                    Line::from(vec![
+                        Span::styled(head_left, bold(color)),
+                        Span::raw(" ".repeat(gap)),
+                        Span::styled(hint, fg(DIM)),
+                    ]),
+                    Line::styled(clip_str(sub, row_w), fg(DIM)),
+                ])
+            }
+            InstanceListRow::Instance(id) => {
+                let indent = if grouped { "  " } else { "" };
+                let title = instance_display(app, id);
+                let (loader, l_color) = app
+                    .summaries
+                    .get(id)
+                    .map(|s| loader_badge_for(s.loader))
+                    .unwrap_or_else(|| loader_badge(id));
+                let badge = format!("[{loader}]");
+                let is_pinned = app.instance_metas.get(id).is_some_and(|m| m.pinned);
+                let is_last = app.config.last_version.as_deref() == Some(id.as_str());
+                let star = if is_pinned {
+                    "◆ "
+                } else if is_last {
+                    "★ "
+                } else {
+                    ""
+                };
+                let star_color = if is_pinned { INFO } else { WARN };
+                let title_budget = row_w.saturating_sub(
+                    display_width(indent) + display_width(&badge) + display_width(star) + 2,
+                );
+                let clipped_title = clip_str(&title, title_budget);
+                let gap = row_w.saturating_sub(
+                    display_width(indent)
+                        + display_width(star)
+                        + display_width(&clipped_title)
+                        + display_width(&badge),
+                );
 
-            let line1 = Line::from(vec![
-                Span::styled(star, bold(star_color)),
-                Span::styled(clipped_title, bold(TEXT)),
-                Span::raw(" ".repeat(gap)),
-                Span::styled(badge, bold(l_color)),
-            ]);
+                let line1 = Line::from(vec![
+                    Span::raw(indent),
+                    Span::styled(star, bold(star_color)),
+                    Span::styled(clipped_title, bold(TEXT)),
+                    Span::raw(" ".repeat(gap)),
+                    Span::styled(badge, bold(l_color)),
+                ]);
 
-            let mc_ver = app
-                .summaries
-                .get(*id)
-                .map(|s| s.mc_version.as_str())
-                .filter(|v| !v.is_empty());
-            let meta = match app.config.effective(id) {
-                Ok(cfg) => {
-                    let mem = if cfg.auto_memory {
-                        format!("Auto≤{}M", cfg.memory_mb)
-                    } else {
-                        format!("{} MB", cfg.memory_mb)
-                    };
-                    let iso = if cfg.isolated {
-                        tr("独立目录")
-                    } else {
-                        tr("共享目录")
-                    };
-                    if let Some(mc) = mc_ver.filter(|mc| *mc != *id) {
-                        format!("  {mc} · {mem} · {iso}")
-                    } else {
-                        format!("  {mem} · {iso}")
+                let mc_ver = app
+                    .summaries
+                    .get(id)
+                    .map(|s| s.mc_version.as_str())
+                    .filter(|v| !v.is_empty());
+                let meta = match app.config.effective(id) {
+                    Ok(cfg) => {
+                        let mem = if cfg.auto_memory {
+                            format!("Auto≤{}M", cfg.memory_mb)
+                        } else {
+                            format!("{} MB", cfg.memory_mb)
+                        };
+                        let iso = if cfg.isolated {
+                            tr("独立目录")
+                        } else {
+                            tr("共享目录")
+                        };
+                        if let Some(mc) = mc_ver.filter(|mc| *mc != id.as_str()) {
+                            format!("{indent}  {mc} · {mem} · {iso}")
+                        } else {
+                            format!("{indent}  {mem} · {iso}")
+                        }
                     }
-                }
-                Err(_) => format!("  {id}"),
-            };
-            let line2 = Line::styled(clip_str(&meta, row_w), fg(MUTED));
-            ListItem::new(vec![line1, line2])
+                    Err(_) => format!("{indent}  {id}"),
+                };
+                let line2 = Line::styled(clip_str(&meta, row_w), fg(MUTED));
+                ListItem::new(vec![line1, line2])
+            }
         })
         .collect();
 
@@ -1139,30 +1231,148 @@ fn draw_wb_servers(f: &mut Frame, app: &App, area: Rect, focused: bool) {
     );
 }
 
+pub(in crate::ui) fn loader_row_state(
+    summary: Option<&crate::instance_summary_service::InstanceSummary>,
+    dual_mode: bool,
+    kind: crate::loader_catalog::InstallerKind,
+) -> (Option<String>, Option<&'static str>) {
+    use crate::instance_summary_service::LoaderKind;
+    use crate::loader_catalog::InstallerKind;
+    let Some(s) = summary else {
+        return (None, None);
+    };
+    if dual_mode && s.loader == LoaderKind::Vanilla {
+        return (None, None);
+    }
+    let ver = s.loader_version.clone();
+    match (s.loader, kind) {
+        (LoaderKind::Vanilla, _) => (None, None),
+        (LoaderKind::Fabric, InstallerKind::Fabric) => (ver, None),
+        (LoaderKind::Fabric, _) => (None, Some("Fabric")),
+        (LoaderKind::Quilt, InstallerKind::Quilt) => (ver, None),
+        (LoaderKind::Quilt, _) => (None, Some("Quilt")),
+        (LoaderKind::NeoForge, InstallerKind::NeoForge) => (ver, None),
+        (LoaderKind::NeoForge, _) => (None, Some("NeoForge")),
+        (LoaderKind::Forge, InstallerKind::Forge) => (ver, None),
+        (LoaderKind::Forge, InstallerKind::OptiFine) => (None, None),
+        (LoaderKind::Forge, _) => (None, Some("Forge")),
+        (LoaderKind::OptiFine, InstallerKind::OptiFine) => (ver, None),
+        (LoaderKind::OptiFine, InstallerKind::Forge) => (None, None),
+        (LoaderKind::OptiFine, _) => (None, Some("OptiFine")),
+        (LoaderKind::ForgeOptiFine, InstallerKind::Forge) => (ver, None),
+        (LoaderKind::ForgeOptiFine, InstallerKind::OptiFine) => (Some("已混装".into()), None),
+        (LoaderKind::ForgeOptiFine, _) => (None, Some("Forge")),
+    }
+}
+
 fn draw_wb_loaders(f: &mut Frame, app: &App, id: &str, area: Rect, focused: bool) {
+    let summary = app.summaries.get(id);
+    let dual_mode = app.config.dual_instance_mode;
+    let is_vanilla = summary.is_none_or(|s| {
+        s.loader == crate::instance_summary_service::LoaderKind::Vanilla && s.pack_name.is_none()
+    });
+    let mode_hint = if dual_mode && is_vanilla {
+        tr("双实例分离：将保留原版并新建 Mod 实例")
+    } else {
+        tr("单实例共享基座：直接在此实例安装 / 更换 / 卸载（X 卸载）")
+    };
     let body = render_panel_toolbar(
         f,
         area,
-        Line::styled(
-            tformat!("为 {} 安装加载器或优化组件", instance_display(app, id)),
-            fg(SUBTEXT),
-        ),
-        Some(Line::styled(tr("Enter 选择组件版本"), fg(ACCENT))),
+        Line::styled(mode_hint, fg(SUBTEXT)),
+        Some(Line::styled(tr("Enter 安装/换版 · X 卸载"), fg(ACCENT))),
     );
     let w = body.width.saturating_sub(3) as usize;
-    let items = LOADER_ITEMS
-        .iter()
-        .map(|(name, desc)| {
-            let (_, color) = loader_badge(name);
-            ListItem::new(vec![
-                Line::styled(format!("◈ {name}"), bold(color)),
-                Line::styled(
-                    format!("  {}", clip_str(tr(desc), w.saturating_sub(2))),
-                    fg(MUTED),
+    let mc_ver = summary
+        .map(|s| s.mc_version.as_str())
+        .filter(|v| !v.is_empty())
+        .unwrap_or(id);
+    let base_ready = app
+        .config
+        .root()
+        .ok()
+        .is_some_and(|r| crate::base_store_service::base_jar_path(&r, mc_ver).is_file());
+
+    let mut items = vec![
+        ListItem::new(vec![
+            Line::styled(
+                format!("+ {}", tr("从本地文件安装 / 升级 (OptiFine .jar)")),
+                bold(ACCENT),
+            ),
+            Line::styled(
+                format!(
+                    "  {}",
+                    tr("选择本机已下载的 OptiFine 安装包进行独立安装或 Forge 混装")
                 ),
-            ])
-        })
-        .collect();
+                fg(MUTED),
+            ),
+        ]),
+        ListItem::new(vec![
+            Line::from(vec![
+                Span::styled("■ Minecraft  ", bold(TEXT)),
+                Span::styled(mc_ver.to_owned(), bold(INFO)),
+            ]),
+            Line::styled(
+                format!(
+                    "  {}",
+                    if base_ready {
+                        tr("共享原版父基座已就绪 · Enter 检查并修复核心文件")
+                    } else {
+                        tr("Enter 校验并补全原版核心文件")
+                    }
+                ),
+                fg(MUTED),
+            ),
+        ]),
+    ];
+
+    for kind in [
+        crate::loader_catalog::InstallerKind::Forge,
+        crate::loader_catalog::InstallerKind::NeoForge,
+        crate::loader_catalog::InstallerKind::OptiFine,
+        crate::loader_catalog::InstallerKind::Fabric,
+        crate::loader_catalog::InstallerKind::Quilt,
+    ] {
+        let name = kind.name();
+        let (_, color) = loader_badge(name);
+        let (installed, incompatible) = loader_row_state(summary, dual_mode, kind);
+        let (line1, line2) = if let Some(ver) = installed {
+            let right = format!("[{}]", tr("Enter 更换 · X 卸载"));
+            let left = format!("◆ {name}  {ver}");
+            let gap = w.saturating_sub(display_width(&left) + display_width(&right));
+            (
+                Line::from(vec![
+                    Span::styled(left, bold(color)),
+                    Span::raw(" ".repeat(gap)),
+                    Span::styled(right, fg(ACCENT)),
+                ]),
+                Line::styled(format!("  {}", tr("当前实例已安装此组件")), fg(SUBTEXT)),
+            )
+        } else if let Some(conflict) = incompatible {
+            (
+                Line::from(vec![
+                    Span::styled(format!("▪ {name}  "), fg(DIM)),
+                    Span::styled(
+                        tformat!("与 {conflict} 不兼容", conflict = conflict),
+                        fg(DIM),
+                    ),
+                ]),
+                Line::styled(
+                    format!(
+                        "  {}",
+                        tr("请先按 X 卸载当前加载器，或在全局设置开启双实例分离模式")
+                    ),
+                    fg(DIM),
+                ),
+            )
+        } else {
+            (
+                Line::styled(format!("◈ {name}"), bold(color)),
+                Line::styled(format!("  {}", tr("Enter 选择版本并安装")), fg(MUTED)),
+            )
+        };
+        items.push(ListItem::new(vec![line1, line2]));
+    }
 
     render_selectable_list(
         f,

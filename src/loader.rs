@@ -65,22 +65,78 @@ impl Backend {
             .extend(["versions", "loader", game, version, "profile", "json"]);
         self.cached_metadata(profile_url.as_str(), |bytes| parse_profile(bytes, game))
     }
-    pub fn install_loader(
+    pub(crate) fn fetch_loader_overlay(
+        &self,
+        root: &std::path::Path,
+        loader: Loader,
+        game: &str,
+        version: Option<&str>,
+    ) -> Result<(String, Value)> {
+        if let Some(ver) = version {
+            let slug = match loader {
+                Loader::Fabric => "fabric",
+                Loader::Quilt => "quilt",
+            };
+            let cache_file =
+                crate::base_store_service::loader_cache_path(root, &format!("{slug}-{game}-{ver}"));
+            if cache_file.is_file() {
+                if let Ok(bytes) = std::fs::read(&cache_file) {
+                    if let Ok(cached) = parse_profile(&bytes, game) {
+                        let default_id = cached["id"]
+                            .as_str()
+                            .context("加载器配置缺少 ID")?
+                            .to_owned();
+                        return Ok((default_id, cached));
+                    }
+                }
+            }
+        }
+        let profile = self.loader_profile(loader, game, version)?;
+        let default_id = profile["id"]
+            .as_str()
+            .context("加载器配置缺少 ID")?
+            .to_owned();
+        if let Some(ver) = version {
+            let slug = match loader {
+                Loader::Fabric => "fabric",
+                Loader::Quilt => "quilt",
+            };
+            let cache_file =
+                crate::base_store_service::loader_cache_path(root, &format!("{slug}-{game}-{ver}"));
+            if let Ok(bytes) = serde_json::to_vec_pretty(&profile) {
+                let _ = crate::storage::atomic_write(&cache_file, &bytes);
+            }
+        }
+        Ok((default_id, profile))
+    }
+    pub fn install_loader_into(
         &self,
         config: &Config,
         loader: Loader,
         game: &str,
         version: Option<&str>,
+        target_id: Option<&str>,
     ) -> Result<String> {
-        let profile = self.loader_profile(loader, game, version)?;
-        let remote = self.remote_version(game)?;
-        self.install(config, &remote)?;
+        let root = config.root()?;
+        self.ensure_vanilla_base(config, game)?;
+        if config.dual_instance_mode && target_id.is_none() {
+            self.ensure_vanilla_instance_from_base(config, game)?;
+        }
         self.control.check()?;
-        let id = profile["id"].as_str().context("加载器配置缺少 ID")?;
-        let mut mutation = crate::instance_service::InstanceMutation::begin(&config.root()?, id)?;
-        self.install_profile_with_session(config, id, profile.clone(), &mut mutation)?;
+        let (default_id, overlay) = self.fetch_loader_overlay(&root, loader, game, version)?;
+        let id = crate::loader_mutation_service::resolve_install_target_id(
+            &root,
+            config.dual_instance_mode,
+            game,
+            &default_id,
+            target_id,
+        )?;
+        let profile =
+            crate::loader_mutation_service::build_base_backed_profile(&root, &id, game, overlay)?;
+        let mut mutation = crate::instance_service::InstanceMutation::begin(&root, &id)?;
+        self.install_profile_with_session(config, &id, profile, &mut mutation)?;
         self.log(format!("{} 实例已就绪：{id}", loader.name()));
-        Ok(id.to_owned())
+        Ok(id)
     }
 }
 

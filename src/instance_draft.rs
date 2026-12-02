@@ -101,6 +101,22 @@ impl InstanceDraft {
         crate::download::cached(&requested)
     }
     fn require_client(&self, path: &Path, mutation: &InstanceMutation) -> Result<()> {
+        let bases = self.root.join("tui-mc-bases");
+        if let Ok(relative) = path.strip_prefix(&bases) {
+            let parts: Vec<_> = relative.components().collect();
+            if parts.len() != 2 {
+                bail!("共享客户端路径结构无效");
+            }
+            let owner = parts[0]
+                .as_os_str()
+                .to_str()
+                .context("共享客户端 ID 不能表示为 Unicode")?;
+            valid_id(owner)?;
+            if path != bases.join(owner).join(format!("{owner}.jar")) {
+                bail!("共享客户端文件名与归属版本不一致");
+            }
+            return Ok(());
+        }
         let versions = self.root.join("versions");
         let relative = path
             .strip_prefix(&versions)

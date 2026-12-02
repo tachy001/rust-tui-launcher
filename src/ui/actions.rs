@@ -364,6 +364,7 @@ impl App {
                 18 => candidate.patch_natives = parse_bool(value)?,
                 19 => candidate.auto_memory = parse_bool(value)?,
                 20 => candidate.min_memory_mb = value.parse().context("内存必须为整数 MB")?,
+                21 => candidate.dual_instance_mode = parse_bool(value)?,
                 _ => bail!("无效设置项"),
             }
             candidate.save()?;
@@ -386,7 +387,7 @@ impl App {
             return;
         }
         let current = self.setting_value(scope.as_deref(), index);
-        if matches!(index, 4 | 12 | 13 | 18 | 19) {
+        if matches!(index, 4 | 12 | 13 | 18 | 19 | 21) {
             let result = parse_bool(&current).and_then(|val| {
                 self.save_setting(scope.as_deref(), index, if val { "false" } else { "true" })
             });
@@ -469,23 +470,27 @@ impl App {
                 }
                 return;
             };
+            self.pending_loader_target = Some((None, false));
             remote.id
         } else {
             let Some(id) = self.active_instance() else {
                 self.log(tr("请先在实例列表选择一个已安装实例"));
                 return;
             };
-            match self
+            let mc = match self
                 .config
                 .root()
                 .and_then(|root| version::resolve(&root, &id))
             {
-                Ok(resolved) => resolved.chain[0].clone(),
+                Ok(resolved) => version::base_mc_version(&resolved),
                 Err(e) => {
                     self.log(e.to_string());
                     return;
                 }
-            }
+            };
+            let in_place = !self.config.dual_instance_mode || self.is_instance_modded(&id);
+            self.pending_loader_target = Some((in_place.then_some(id), in_place));
+            mc
         };
         self.work(WorkKind::Other, move |b| {
             let versions = b.loader_versions(kind, &game)?;
@@ -882,6 +887,20 @@ impl App {
                     crate::self_update_service::check_latest_release(&b.client)
                 });
             }
+            4 => {
+                let res = crate::base_store_service::prune_unused_bases(&self.config);
+                self.report(res.map(|(removed, freed)| {
+                    if removed == 0 {
+                        "所有共享原版底包均在被引用，无需清理".into()
+                    } else {
+                        tformat!(
+                            "已清理 {removed} 个闲置共享原版底包，释放 {}",
+                            crate::worlds::format_bytes(freed),
+                            removed = removed
+                        )
+                    }
+                }));
+            }
             _ => {}
         }
     }
@@ -918,6 +937,7 @@ impl App {
             EditKind::InstanceSearch => {
                 self.instance_query = editor.text.clone();
                 self.instance_sel = 0;
+                self.restore_instance_selection();
                 self.sync_selection_to_managed();
                 Ok(())
             }
@@ -1168,6 +1188,22 @@ impl App {
                 }
             }
             EditKind::CommandPalette => Ok(()),
+            EditKind::LoaderTargetId => {
+                let target = editor.text.trim();
+                if target.is_empty() {
+                    if let Some(picker) = &mut self.loader_picker {
+                        picker.target_id = None;
+                    }
+                    Ok(())
+                } else if let Err(e) = crate::metadata::valid_id(target) {
+                    Err(e)
+                } else {
+                    if let Some(picker) = &mut self.loader_picker {
+                        picker.target_id = Some(target.to_owned());
+                    }
+                    Ok(())
+                }
+            }
         };
 
         if let Err(e) = result {

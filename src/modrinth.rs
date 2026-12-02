@@ -94,7 +94,10 @@ pub struct Inventory {
 }
 pub fn target(config: &Config, id: &str) -> Result<Target> {
     let resolved = version::resolve(&config.root()?, id)?;
-    let minecraft = resolved.chain.first().context("实例版本链为空")?.clone();
+    let minecraft = version::base_mc_version(&resolved);
+    if minecraft.is_empty() {
+        bail!("实例版本链为空");
+    }
     let mut loaders = HashSet::new();
     for lib in resolved.meta["libraries"].as_array().into_iter().flatten() {
         if let Some(name) = lib["name"].as_str() {

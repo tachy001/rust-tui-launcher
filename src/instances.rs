@@ -447,6 +447,13 @@ impl InstanceLock {
     }
 }
 pub fn dependents(config: &Config, id: &str) -> Result<Vec<String>> {
+    if let Ok(root) = config.root() {
+        if crate::base_store_service::has_valid_base(&root, id, &TaskControl::default())
+            .unwrap_or(false)
+        {
+            return Ok(vec![]);
+        }
+    }
     let mut result = vec![];
     for other in backend::installed(config) {
         if other == id {
@@ -474,6 +481,11 @@ pub fn trash(config: &Config, id: &str) -> Result<TrashEntry> {
     if !dir.join(format!("{id}.json")).is_file() {
         bail!("实例不存在");
     }
+    let _ = crate::base_store_service::adopt_existing_vanilla_if_present(
+        &root,
+        id,
+        &TaskControl::default(),
+    );
     let children = dependents(config, id)?;
     if !children.is_empty() {
         bail!("还有实例依赖 {id}，请先处理：{}", children.join(", "));

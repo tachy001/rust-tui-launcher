@@ -30,12 +30,13 @@ impl Backend {
     pub(crate) fn maven_metadata(&self, url: &str) -> Result<String> {
         self.cached_metadata(url, parse_maven_metadata)
     }
-    pub fn install_forge(
+    pub fn install_forge_into(
         &self,
         config: &Config,
         kind: ForgeKind,
         game: &str,
         requested: Option<&str>,
+        target_id: Option<&str>,
     ) -> Result<String> {
         valid_id(game)?;
         if let Some(version) = requested {
@@ -85,7 +86,6 @@ impl Backend {
         let url = format!("{base}/{full}/{artifact}-{full}-installer.jar");
         // Confirm the requested installer exists before downloading the base game.
         let checksum = self.cached_metadata(&format!("{url}.sha1"), parse_installer_sha1)?;
-        let remote = self.remote_version(game)?;
         let root = config.root()?;
         let cache = root.join("tui-mc-installers");
         fs::create_dir_all(&cache)?;
@@ -125,14 +125,70 @@ impl Backend {
         // Like HMCL's installer type detection, validate the package and target
         // before downloading the vanilla client, libraries, and assets.
         self.control.check()?;
-        self.install(config, &remote)?;
-        let id = plan.id;
+        self.ensure_vanilla_base(config, game)?;
+        let game_dir = root.join("versions").join(game);
+        let game_dir_existed = game_dir.exists();
+        let saved_game_json = fs::read(game_dir.join(format!("{game}.json"))).ok();
+        let saved_game_jar_existed = game_dir.join(format!("{game}.jar")).exists();
+        if !game_dir_existed {
+            fs::create_dir_all(&game_dir)?;
+        }
+        crate::storage::atomic_write(
+            &game_dir.join(format!("{game}.json")),
+            &fs::read(crate::base_store_service::base_json_path(&root, game))?,
+        )?;
+        if !saved_game_jar_existed {
+            let base_jar = crate::base_store_service::base_jar_path(&root, game);
+            let temp_jar = game_dir.join(format!("{game}.jar"));
+            if fs::hard_link(&base_jar, &temp_jar).is_err() {
+                crate::storage::atomic_copy(&temp_jar, &mut fs::File::open(&base_jar)?)?;
+            }
+        }
+        let installed_id = plan.id;
+        let installed_dir_existed = root.join("versions").join(&installed_id).exists();
+        let final_target = crate::loader_mutation_service::resolve_install_target_id(
+            &root,
+            config.dual_instance_mode,
+            game,
+            &installed_id,
+            target_id,
+        )?;
+        let id = installed_id.clone();
         let mut mutation = crate::instance_service::InstanceMutation::begin(&root, &id)?;
         if let Some(legacy) = plan.direct {
             self.log("检测到可直接安装的 Forge 描述，提取内置库并通过安装草稿发布");
-            self.install_profile_with_session(config, &id, legacy.profile(source)?, &mut mutation)?;
-            self.log(format!("{} 实例已就绪：{id}", kind.name()));
-            return Ok(id);
+            let overlay = legacy.profile(source)?;
+            drop(mutation);
+            if final_target != installed_id {
+                let profile = crate::loader_mutation_service::build_base_backed_profile(
+                    &root,
+                    &final_target,
+                    game,
+                    overlay,
+                )?;
+                let mut target_mut =
+                    crate::instance_service::InstanceMutation::begin(&root, &final_target)?;
+                self.install_profile_with_session(config, &final_target, profile, &mut target_mut)?;
+                if !installed_dir_existed {
+                    let _ = fs::remove_dir_all(root.join("versions").join(&installed_id));
+                }
+            } else {
+                let profile = crate::loader_mutation_service::build_base_backed_profile(
+                    &root, &id, game, overlay,
+                )?;
+                let mut target_mut = crate::instance_service::InstanceMutation::begin(&root, &id)?;
+                self.install_profile_with_session(config, &id, profile, &mut target_mut)?;
+            }
+            if config.dual_instance_mode && target_id.is_none() {
+                self.ensure_vanilla_instance_from_base(config, game)?;
+            } else if let Some(bytes) = saved_game_json {
+                let _ =
+                    crate::storage::atomic_write(&game_dir.join(format!("{game}.json")), &bytes);
+            } else if !game_dir_existed {
+                let _ = fs::remove_dir_all(&game_dir);
+            }
+            self.log(format!("{} 实例已就绪：{final_target}", kind.name()));
+            return Ok(final_target);
         }
         let expected_output = plan.output.context("现代安装包缺少输出验证要求")?;
         let resolved = mutation.resolve(game)?;
@@ -255,8 +311,43 @@ impl Backend {
                 return Err(error);
             }
         }
-        self.log(format!("{} 实例已就绪：{id}", kind.name()));
-        Ok(id)
+        if final_target != installed_id {
+            let generated = root
+                .join("versions")
+                .join(&installed_id)
+                .join(format!("{installed_id}.json"));
+            let overlay: Value = serde_json::from_slice(&fs::read(&generated)?)?;
+            drop(mutation);
+            let profile = crate::loader_mutation_service::build_base_backed_profile(
+                &root,
+                &final_target,
+                game,
+                overlay,
+            )?;
+            let mut target_mut =
+                crate::instance_service::InstanceMutation::begin(&root, &final_target)?;
+            self.install_profile_with_session(config, &final_target, profile, &mut target_mut)?;
+            if !installed_dir_existed {
+                let _ = fs::remove_dir_all(root.join("versions").join(&installed_id));
+            }
+        } else {
+            let generated = root.join("versions").join(&id).join(format!("{id}.json"));
+            let mut overlay: Value = serde_json::from_slice(&fs::read(&generated)?)?;
+            if let Some(obj) = overlay.as_object_mut() {
+                obj.remove("inheritsFrom");
+                obj.insert("tuiMcBase".into(), serde_json::json!(game));
+            }
+            crate::storage::atomic_write(&generated, &serde_json::to_vec_pretty(&overlay)?)?;
+        }
+        if config.dual_instance_mode && target_id.is_none() {
+            self.ensure_vanilla_instance_from_base(config, game)?;
+        } else if let Some(bytes) = saved_game_json {
+            let _ = crate::storage::atomic_write(&game_dir.join(format!("{game}.json")), &bytes);
+        } else if !game_dir_existed {
+            let _ = fs::remove_dir_all(&game_dir);
+        }
+        self.log(format!("{} 实例已就绪：{final_target}", kind.name()));
+        Ok(final_target)
     }
 }
 fn parse_promotions(bytes: &[u8]) -> Result<Value> {

@@ -498,6 +498,7 @@ fn draw_settings_detail(f: &mut Frame, app: &App, area: Rect, focused: bool) {
             Line::styled(tr(cat_desc), fg(SUBTEXT)),
             Some(Line::styled(tr("Enter 执行"), fg(ACCENT))),
         );
+        let (base_count, base_bytes) = crate::base_store_service::stats(&app.config.game_dir);
         let items = vec![
             ListItem::new(vec![
                 Line::styled(format!("× {}", tr("清理公开元数据缓存")), bold(WARN)),
@@ -516,6 +517,27 @@ fn draw_settings_detail(f: &mut Frame, app: &App, area: Rect, focused: bool) {
             ListItem::new(vec![
                 Line::styled(format!("□ {}", tr("打开游戏根目录")), bold(ACCENT)),
                 Line::styled(format!("  {}", app.config.game_dir.display()), fg(MUTED)),
+            ]),
+            ListItem::new(vec![
+                Line::styled(format!("↻ {}", tr("检查启动器新版本")), bold(INFO)),
+                Line::styled(
+                    format!("  {}", tr("查询 GitHub Releases 最新版本并提示更新")),
+                    fg(MUTED),
+                ),
+            ]),
+            ListItem::new(vec![
+                Line::styled(format!("◆ {}", tr("清理闲置共享原版底包")), bold(WARN)),
+                Line::styled(
+                    format!(
+                        "  {}",
+                        tformat!(
+                            "当前共 {base_count} 个共享原版底包（{}），安全移除未被任何实例引用的底包",
+                            crate::worlds::format_bytes(base_bytes),
+                            base_count = base_count
+                        )
+                    ),
+                    fg(MUTED),
+                ),
             ]),
         ];
         render_selectable_list(

@@ -73,6 +73,7 @@ mod tests {
         assert_eq!(config.language, "auto");
         assert_eq!(config.game_language, "launcher");
         assert!(config.patch_natives);
+        assert!(!config.dual_instance_mode);
     }
     #[test]
     fn instance_window_dimensions_inherit_independently_and_validate() {
@@ -244,6 +245,7 @@ pub struct Config {
     pub game_language: String,
     pub patch_natives: bool,
     pub language: String,
+    pub dual_instance_mode: bool,
     #[serde(skip)]
     pub(crate) active_profile: Option<(String, serde_json::Value)>,
 }
@@ -273,6 +275,7 @@ impl Default for Config {
             game_language: "launcher".into(),
             patch_natives: true,
             language: "auto".into(),
+            dual_instance_mode: false,
             active_profile: None,
         }
     }

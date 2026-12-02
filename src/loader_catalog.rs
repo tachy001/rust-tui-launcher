@@ -1,4 +1,4 @@
-use crate::{backend::Backend, forge::ForgeKind, loader::Loader, metadata::valid_id};
+use crate::{backend::Backend, metadata::valid_id};
 use anyhow::{bail, Context, Result};
 use serde_json::Value;
 
@@ -156,23 +156,6 @@ impl Backend {
             bail!("{} 没有适用于 Minecraft {game} 的版本", kind.name());
         }
         Ok(versions)
-    }
-    pub fn install_selected_loader(
-        &self,
-        config: &crate::config::Config,
-        kind: InstallerKind,
-        game: &str,
-        version: Option<&str>,
-    ) -> Result<String> {
-        match kind {
-            InstallerKind::OptiFine => self.install_optifine(config, game, version),
-            InstallerKind::Fabric => self.install_loader(config, Loader::Fabric, game, version),
-            InstallerKind::Quilt => self.install_loader(config, Loader::Quilt, game, version),
-            InstallerKind::Forge => self.install_forge(config, ForgeKind::Forge, game, version),
-            InstallerKind::NeoForge => {
-                self.install_forge(config, ForgeKind::NeoForge, game, version)
-            }
-        }
     }
 }
 

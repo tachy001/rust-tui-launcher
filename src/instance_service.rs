@@ -86,7 +86,11 @@ impl InstanceMutation {
         let root = self.root.clone();
         let current =
             version::resolve_guarded(&root, id, profile, |ancestor| self.protect(ancestor))?;
-        self.protect(&current.jar_id)?;
+        if current.jar_id == self.target
+            || !crate::base_store_service::base_jar_path(&root, &current.jar_id).is_file()
+        {
+            self.protect(&current.jar_id)?;
+        }
         Ok(current)
     }
 }
@@ -118,6 +122,13 @@ impl InstanceLaunchSession {
             return Ok(());
         }
         let directory = self.root.join("versions").join(id);
+        if id != self.target
+            && !directory.exists()
+            && crate::base_store_service::base_jar_path(&self.root, id).is_file()
+        {
+            self.protected.insert(id.into());
+            return Ok(());
+        }
         let lock = if id == self.target {
             let lock = InstanceLock::acquire(&directory)?;
             if let Some(message) =

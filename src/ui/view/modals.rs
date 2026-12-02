@@ -332,17 +332,42 @@ pub(super) fn draw_modals(f: &mut Frame, app: &App, area: Rect) {
     }
 
     if let Some(picker) = &app.loader_picker {
+        let target_label = if picker.is_in_place {
+            format!(
+                " · {}: {}",
+                tr("原位应用至"),
+                picker.target_id.as_deref().unwrap_or(&picker.game)
+            )
+        } else if let Some(custom) = &picker.target_id {
+            format!(" · {}: {custom}", tr("目标实例"))
+        } else {
+            String::new()
+        };
+        let footer = if picker.is_in_place {
+            modal_footer(&[
+                ("↑↓", tr("选择")),
+                ("Enter", tr("安装")),
+                ("Esc", tr("取消")),
+            ])
+        } else {
+            modal_footer(&[
+                ("↑↓", tr("选择")),
+                ("Enter", tr("安装")),
+                ("N", tr("自定义实例名")),
+                ("Esc", tr("取消")),
+            ])
+        };
         let inner = render_modal(
             f,
             area,
             (76, 22),
-            format!("{} · Minecraft {}", picker.kind.name(), picker.game),
+            format!(
+                "{} · Minecraft {}{target_label}",
+                picker.kind.name(),
+                picker.game
+            ),
             INFO,
-            Some(modal_footer(&[
-                ("↑↓", tr("选择")),
-                ("Enter", tr("安装")),
-                ("Esc", tr("取消")),
-            ])),
+            Some(footer),
         );
         let mut items = vec![ListItem::new(Line::styled(
             format!("★ {}", tr("自动选择推荐 / 稳定版本")),
@@ -898,6 +923,10 @@ fn draw_editor_modal(f: &mut Frame, app: &App, area: Rect, editor: &Editor) {
             tr("输入输出 .zip 路径（自动脱敏敏感路径与令牌）").into(),
         ),
         EditKind::CommandPalette => (tr("命令面板").into(), String::new()),
+        EditKind::LoaderTargetId => (
+            tr("自定义目标实例 ID").into(),
+            tr("留空使用默认名称；多个同版本实例将自动共享原版父基座").into(),
+        ),
     };
 
     let inner = render_modal(
