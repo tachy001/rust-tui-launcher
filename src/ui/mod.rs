@@ -29,8 +29,8 @@ use editor::Editor;
 use ratatui::{backend::CrosstermBackend, layout::Rect, Terminal};
 use state::{
     ConfirmModal, DeviceCodeModal, HitTarget, InstanceCategoryView, InstanceListRow, InstanceSort,
-    JavaPicker, LoaderPicker, ModpackBrowser, PaneFocus, PrimaryPage, WorkKind, WorkbenchTab,
-    SETTINGS, SETTING_GROUPS,
+    JavaPicker, LoaderPicker, ModpackBrowser, OnlineSource, PaneFocus, PrimaryPage, WorkKind,
+    WorkbenchTab, SETTINGS, SETTING_GROUPS,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -73,6 +73,7 @@ pub(in crate::ui) struct App {
     pub mod_versions: Option<(String, Vec<crate::modrinth::ModVersion>)>,
     pub mod_query: String,
     pub mod_updates_only: bool,
+    pub online_source: OnlineSource,
     pub pack_kind: PackKind,
     pub pack_list: Vec<ContentPackEntry>,
     pub pack_sel: usize,
@@ -81,6 +82,7 @@ pub(in crate::ui) struct App {
     pub pack_query: String,
     pub world_list: Vec<WorldSummary>,
     pub world_sel: usize,
+    pub world_datapacks: Option<(String, Vec<crate::worlds::DatapackEntry>, usize)>,
     pub server_list: Vec<crate::server_list_service::ServerEntry>,
     pub server_sel: usize,
     pub pending_server_name: Option<String>,
@@ -131,6 +133,17 @@ pub(in crate::ui) struct App {
     pub editor_instance: Option<String>,
     pub loader_picker: Option<LoaderPicker>,
     pub pending_loader_target: Option<(Option<String>, bool)>,
+    pub pending_skin_uuid: Option<String>,
+    pub pending_ygg: Option<(String, String)>,
+    pub ygg_profiles_modal: Option<(
+        String,
+        String,
+        String,
+        Vec<crate::yggdrasil_service::YggdrasilProfile>,
+        usize,
+    )>,
+    pub options_sync_picker: Option<(Vec<String>, usize)>,
+    pub lan_worlds_modal: Option<(Vec<crate::lan_share_service::LanWorld>, usize)>,
     pub java_picker: Option<JavaPicker>,
     pub pending_java_scope: Option<String>,
     pub device_code: Option<DeviceCodeModal>,
@@ -198,6 +211,7 @@ impl App {
             mod_versions: None,
             mod_query: String::new(),
             mod_updates_only: false,
+            online_source: OnlineSource::Modrinth,
             pack_kind: PackKind::ResourcePack,
             pack_list: Vec::new(),
             pack_sel: 0,
@@ -206,6 +220,7 @@ impl App {
             pack_query: String::new(),
             world_list: Vec::new(),
             world_sel: 0,
+            world_datapacks: None,
             server_list: Vec::new(),
             server_sel: 0,
             pending_server_name: None,
@@ -246,6 +261,11 @@ impl App {
             editor_instance: None,
             loader_picker: None,
             pending_loader_target: None,
+            pending_skin_uuid: None,
+            pending_ygg: None,
+            ygg_profiles_modal: None,
+            options_sync_picker: None,
+            lan_worlds_modal: None,
             java_picker: None,
             pending_java_scope: None,
             device_code: None,
@@ -438,6 +458,7 @@ impl App {
             self.pack_search = None;
             self.pack_removed = None;
             self.pack_sel = 0;
+            self.world_datapacks = None;
             self.world_sel = 0;
             self.sync_managed_data();
         }
@@ -646,6 +667,9 @@ impl App {
             18 => s.patch_natives.is_some(),
             19 => s.auto_memory.is_some(),
             20 => s.min_memory_mb.is_some(),
+            22 => s.pre_launch_command.is_some(),
+            23 => s.wrapper_command.is_some(),
+            24 => s.post_exit_command.is_some(),
             _ => false,
         }
     }
@@ -681,6 +705,9 @@ impl App {
             19 => c.auto_memory.to_string(),
             20 => c.min_memory_mb.to_string(),
             21 => c.dual_instance_mode.to_string(),
+            22 => c.pre_launch_command,
+            23 => c.wrapper_command,
+            24 => c.post_exit_command,
             _ => String::new(),
         }
     }
@@ -722,6 +749,24 @@ impl App {
                             scroll: 0,
                         });
                     }
+                }
+                Message::LanWorlds(worlds) => {
+                    self.task_handoff = true;
+                    if worlds.is_empty() {
+                        self.log(tr("未扫描到局域网联机房间"));
+                    } else {
+                        self.lan_worlds_modal = Some((worlds, 0));
+                    }
+                }
+                Message::YggProfiles {
+                    api_root,
+                    access_token,
+                    client_token,
+                    profiles,
+                } => {
+                    self.task_handoff = true;
+                    self.ygg_profiles_modal =
+                        Some((api_root, access_token, client_token, profiles, 0));
                 }
                 Message::DeviceCode {
                     verification_uri,

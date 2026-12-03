@@ -607,7 +607,10 @@ fn draw_wb_settings(f: &mut Frame, app: &App, id: &str, area: Rect, focused: boo
             tr("实例独立覆盖参数 · 未修改项自动继承全局设置"),
             fg(SUBTEXT),
         ),
-        Some(Line::styled(tr("Del 重置单项 · D 重置全部"), fg(WARN))),
+        Some(Line::styled(
+            tr("S 同步其他实例键位 · Del 重置单项 · D 重置全部"),
+            fg(WARN),
+        )),
     );
     let w = toolbar_area.width.saturating_sub(3) as usize;
     let items: Vec<ListItem> = INSTANCE_SETTING_INDICES
@@ -719,7 +722,7 @@ fn draw_wb_mods(f: &mut Frame, app: &App, _id: &str, area: Rect, focused: bool) 
             f,
             area,
             Line::from(vec![
-                Span::styled("Modrinth · ", bold(ACCENT)),
+                Span::styled(format!("{} · ", app.online_source.label()), bold(ACCENT)),
                 Span::styled(
                     format!(
                         "{} ({}/{})",
@@ -731,7 +734,7 @@ fn draw_wb_mods(f: &mut Frame, app: &App, _id: &str, area: Rect, focused: bool) 
                 ),
             ]),
             Some(Line::styled(
-                tr("Enter 安装 · V 选版本 · N/P 翻页 · L 本地"),
+                tr("S 切换源 · Enter 安装 · V 选版本 · N/P 翻页 · L 本地"),
                 fg(MUTED),
             )),
         );
@@ -1061,6 +1064,70 @@ fn draw_wb_packs(f: &mut Frame, app: &App, area: Rect, focused: bool) {
 }
 
 fn draw_wb_worlds(f: &mut Frame, app: &App, area: Rect, focused: bool) {
+    if let Some((world_name, dps, sel)) = &app.world_datapacks {
+        let body = render_panel_toolbar(
+            f,
+            area,
+            Line::styled(
+                tformat!(
+                    "数据包 · {world_name} ({})",
+                    dps.len(),
+                    world_name = world_name
+                ),
+                bold(INFO),
+            ),
+            Some(Line::styled(
+                tr("Space 启用/禁用 · A 导入 · Del 移除 · Esc 返回"),
+                fg(ACCENT),
+            )),
+        );
+        let w = body.width.saturating_sub(3) as usize;
+        let items: Vec<ListItem> = dps
+            .iter()
+            .map(|dp| {
+                let (dot, status, color) = if dp.enabled {
+                    ("● ", tr("已启用"), ACCENT)
+                } else {
+                    ("○ ", tr("已禁用"), WARN)
+                };
+                let right = format!("{}  [{status}]", crate::worlds::format_bytes(dp.size));
+                let name_budget = w.saturating_sub(display_width(&right) + 4);
+                let clipped = clip_str(&dp.display_name, name_budget);
+                let gap = w.saturating_sub(2 + display_width(&clipped) + display_width(&right));
+                ListItem::new(vec![
+                    Line::from(vec![
+                        Span::styled(dot, bold(color)),
+                        Span::styled(clipped, fg(if dp.enabled { TEXT } else { MUTED })),
+                        Span::raw(" ".repeat(gap)),
+                        Span::styled(right, fg(color)),
+                    ]),
+                    Line::styled(clip_str(&format!("  {}", dp.filename), w), fg(DIM)),
+                ])
+            })
+            .collect();
+        let empty = [
+            Line::styled(format!(" {}", tr("该存档暂无数据包。")), bold(TEXT)),
+            Line::styled(
+                format!(" {}", tr("按 A 或 I 导入本地数据包 .zip 文件。")),
+                fg(MUTED),
+            ),
+        ];
+        render_selectable_list(
+            f,
+            app,
+            SelectList {
+                area: body,
+                pane: PaneFocus::Right,
+                selected: *sel,
+                row_height: 2,
+                focused,
+                empty: &empty,
+            },
+            items,
+        );
+        return;
+    }
+
     let body = render_panel_toolbar(
         f,
         area,
@@ -1069,7 +1136,7 @@ fn draw_wb_worlds(f: &mut Frame, app: &App, area: Rect, focused: bool) {
             fg(SUBTEXT),
         ),
         Some(Line::styled(
-            tr("Space 直连游玩 · Enter 备份 · I 导入 · Q 设为默认"),
+            tr("Space 直连 · Enter 备份 · D 数据包 · F2 改名 · T 复制 · G 目录 · I 导入 · Del 移除"),
             fg(ACCENT),
         )),
     );
@@ -1169,7 +1236,7 @@ fn draw_wb_servers(f: &mut Frame, app: &App, area: Rect, focused: bool) {
             fg(SUBTEXT),
         ),
         Some(Line::styled(
-            tr("Space 直连 · Enter 测速 · A 添加 · E 编辑 · Q 默认"),
+            tr("Space 直连 · S 局域网 · Enter 测速 · A 添加 · E 编辑 · Q 默认"),
             fg(ACCENT),
         )),
     );

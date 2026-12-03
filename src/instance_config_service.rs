@@ -105,6 +105,15 @@ impl InstanceSettings {
         if let Some(enabled) = self.patch_natives {
             config.patch_natives = enabled;
         }
+        if let Some(cmd) = &self.pre_launch_command {
+            config.pre_launch_command = cmd.clone();
+        }
+        if let Some(cmd) = &self.wrapper_command {
+            config.wrapper_command = cmd.clone();
+        }
+        if let Some(cmd) = &self.post_exit_command {
+            config.post_exit_command = cmd.clone();
+        }
     }
 }
 

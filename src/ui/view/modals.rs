@@ -81,6 +81,134 @@ pub(super) fn draw_modals(f: &mut Frame, app: &App, area: Rect) {
         return;
     }
 
+    if let Some((candidates, sel)) = &app.options_sync_picker {
+        let inner = render_modal(
+            f,
+            area,
+            (66, 16),
+            tr("从其他实例同步键位与画质 (options.txt)"),
+            INFO,
+            Some(modal_footer(&[
+                ("↑↓", tr("选择")),
+                ("Enter", tr("同步")),
+                ("Esc", tr("取消")),
+            ])),
+        );
+        let items: Vec<ListItem> = candidates
+            .iter()
+            .map(|id| ListItem::new(Line::styled(id.clone(), fg(TEXT))))
+            .collect();
+        let count = items.len();
+        let mut state = ListState::default().with_selected((count > 0).then_some(*sel));
+        f.render_stateful_widget(
+            List::new(items)
+                .highlight_style(row_highlight(true))
+                .highlight_symbol("▸ "),
+            inner,
+            &mut state,
+        );
+        app.hits.borrow_mut().push((
+            inner,
+            HitTarget::ModalItem {
+                offset: state.offset(),
+                count,
+            },
+        ));
+        register_modal_footer_hits(
+            app,
+            area,
+            (66, 16),
+            &[("Esc", tr("取消"), ModalAction::CloseModal)],
+        );
+    }
+
+    if let Some((worlds, sel)) = &app.lan_worlds_modal {
+        let inner = render_modal(
+            f,
+            area,
+            (74, 16),
+            tr("发现的局域网联机房间"),
+            ACCENT,
+            Some(modal_footer(&[
+                ("Enter", tr("直连游玩")),
+                ("A", tr("加入服务器列表")),
+                ("Esc", tr("关闭")),
+            ])),
+        );
+        let items: Vec<ListItem> = worlds
+            .iter()
+            .map(|w| {
+                ListItem::new(Line::from(vec![
+                    Span::styled(format!("{}:{}  ", w.host, w.port), bold(INFO)),
+                    Span::styled(w.motd.clone(), fg(TEXT)),
+                ]))
+            })
+            .collect();
+        let count = items.len();
+        let mut state = ListState::default().with_selected((count > 0).then_some(*sel));
+        f.render_stateful_widget(
+            List::new(items)
+                .highlight_style(row_highlight(true))
+                .highlight_symbol("▸ "),
+            inner,
+            &mut state,
+        );
+        app.hits.borrow_mut().push((
+            inner,
+            HitTarget::ModalItem {
+                offset: state.offset(),
+                count,
+            },
+        ));
+        register_modal_footer_hits(
+            app,
+            area,
+            (74, 16),
+            &[("Esc", tr("关闭"), ModalAction::CloseModal)],
+        );
+    }
+
+    if let Some((_, _, _, profiles, sel)) = &app.ygg_profiles_modal {
+        let inner = render_modal(
+            f,
+            area,
+            (60, 14),
+            tr("选择外置登录角色"),
+            INFO,
+            Some(modal_footer(&[
+                ("↑↓", tr("选择")),
+                ("Enter", tr("确认")),
+                ("Esc", tr("取消")),
+            ])),
+        );
+        let items: Vec<ListItem> = profiles
+            .iter()
+            .map(|p| ListItem::new(Line::styled(p.name.clone(), bold(TEXT))))
+            .collect();
+        let count = items.len();
+        let mut state = ListState::default().with_selected((count > 0).then_some(*sel));
+        f.render_stateful_widget(
+            List::new(items)
+                .highlight_style(row_highlight(true))
+                .highlight_symbol("▸ "),
+            inner,
+            &mut state,
+        );
+        app.hits.borrow_mut().push((
+            inner,
+            HitTarget::ModalItem {
+                offset: state.offset(),
+                count,
+            },
+        ));
+        register_modal_footer_hits(
+            app,
+            area,
+            (60, 14),
+            &[("Esc", tr("取消"), ModalAction::CloseModal)],
+        );
+    }
+
     if let Some(picker) = &app.file_picker {
         let inner = render_modal(
             f,
@@ -275,8 +403,9 @@ pub(super) fn draw_modals(f: &mut Frame, app: &App, area: Rect) {
             area,
             (86, 22),
             format!(
-                "{}{} ({}/{})",
-                tr("Modrinth 整合包"),
+                "{} {}{} ({}/{})",
+                app.online_source.label(),
+                tr("整合包"),
                 mc_tag,
                 browser.result.offset.saturating_add(1),
                 browser.result.total_hits
@@ -284,6 +413,7 @@ pub(super) fn draw_modals(f: &mut Frame, app: &App, area: Rect) {
             INFO,
             Some(modal_footer(&[
                 ("Enter", tr("安装")),
+                ("S", tr("切换源")),
                 ("M", tr("切换版本")),
                 ("B", tr("搜索")),
                 ("Esc", tr("关闭")),
@@ -651,6 +781,14 @@ pub(super) fn draw_modals(f: &mut Frame, app: &App, area: Rect) {
                 ),
                 DANGER,
             ),
+            ConfirmModal::RemoveWorld { world, .. } => (
+                tr("移出存档确认").to_owned(),
+                tformat!(
+                    "将存档「{world}」移入实例存档回收站？",
+                    world = world
+                ),
+                DANGER,
+            ),
             ConfirmModal::RemoveAccount { name, .. } => (
                 tr("移除账户确认").to_owned(),
                 tformat!(
@@ -927,6 +1065,27 @@ fn draw_editor_modal(f: &mut Frame, app: &App, area: Rect, editor: &Editor) {
             tr("自定义目标实例 ID").into(),
             tr("留空使用默认名称；多个同版本实例将自动共享原版父基座").into(),
         ),
+        EditKind::ExportLaunchScript => (
+            tr("导出独立启动脚本").into(),
+            tr("输入输出路径（支持 .bat / .ps1 / .sh）").into(),
+        ),
+        EditKind::YggServer => (
+            tr("外置登录服务器 (Authlib-Injector)").into(),
+            tr("输入皮肤站 Yggdrasil API 根地址（如 https://littleskin.cn/api/yggdrasil）").into(),
+        ),
+        EditKind::YggUsername => (
+            tr("外置登录账号").into(),
+            tr("输入皮肤站注册邮箱或用户名").into(),
+        ),
+        EditKind::YggPassword => (
+            tr("外置登录密码").into(),
+            tr("输入密码（仅用于向皮肤站请求令牌，不会明文保存）").into(),
+        ),
+        EditKind::RenameWorld => (tr("重命名存档").into(), tr("输入新的存档目录名称").into()),
+        EditKind::CloneWorld => (
+            tr("复制存档").into(),
+            tr("输入复制后的新存档目录名称").into(),
+        ),
     };
 
     let inner = render_modal(
@@ -946,7 +1105,7 @@ fn draw_editor_modal(f: &mut Frame, app: &App, area: Rect, editor: &Editor) {
         Layout::vertical([Constraint::Length(1), Constraint::Length(3)]).areas(inner);
     f.render_widget(Paragraph::new(Line::styled(subtitle, fg(SUBTEXT))), desc_r);
 
-    let mask = matches!(editor.kind, EditKind::CurseKey);
+    let mask = matches!(editor.kind, EditKind::CurseKey | EditKind::YggPassword);
     let field_block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)

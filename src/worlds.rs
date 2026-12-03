@@ -496,6 +496,191 @@ impl Backend {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DatapackEntry {
+    pub filename: String,
+    pub display_name: String,
+    pub enabled: bool,
+    pub size: u64,
+}
+
+pub fn open_dir(config: &Config, id: &str, world: &str) -> Result<PathBuf> {
+    let game_dir = config.effective(id)?.instance_path(id)?;
+    require_world(&game_dir, world)?;
+    let dir = game_dir.join("saves").join(world);
+    crate::instances::open_directory_in_os(&dir)?;
+    Ok(dir)
+}
+
+pub fn rename_world(config: &Config, id: &str, old_name: &str, new_name: &str) -> Result<()> {
+    let new_name = new_name.trim();
+    valid_id(old_name)?;
+    valid_id(new_name)?;
+    if old_name == new_name {
+        return Ok(());
+    }
+    let session = WorldMutationSession::begin(config, id)?;
+    let game_dir = config.effective(id)?.instance_path(id)?;
+    require_world(&game_dir, old_name)?;
+    let dst = session.saves.join(new_name);
+    if dst.exists() {
+        bail!("目标存档名称 {new_name} 已存在，不会覆盖");
+    }
+    fs::rename(session.saves.join(old_name), dst).context("重命名存档失败")
+}
+
+pub fn clone_world(
+    config: &Config,
+    id: &str,
+    src_name: &str,
+    dst_name: &str,
+    control: &TaskControl,
+) -> Result<()> {
+    let dst_name = dst_name.trim();
+    valid_id(src_name)?;
+    valid_id(dst_name)?;
+    let session = WorldMutationSession::begin(config, id)?;
+    let game_dir = config.effective(id)?.instance_path(id)?;
+    require_world(&game_dir, src_name)?;
+    let src = session.saves.join(src_name);
+    let dst = session.saves.join(dst_name);
+    if dst.exists() {
+        bail!("目标存档 {dst_name} 已存在，不会覆盖");
+    }
+    copy_dir_recursive(&src, &dst, control).inspect_err(|_| {
+        let _ = fs::remove_dir_all(&dst);
+    })
+}
+
+fn copy_dir_recursive(src: &Path, dst: &Path, control: &TaskControl) -> Result<()> {
+    control.check()?;
+    reject_link(src)?;
+    fs::create_dir_all(dst)?;
+    for entry in fs::read_dir(src)? {
+        control.check()?;
+        let entry = entry?;
+        let path = entry.path();
+        reject_link(&path)?;
+        let target = dst.join(entry.file_name());
+        if path.is_dir() {
+            copy_dir_recursive(&path, &target, control)?;
+        } else {
+            fs::copy(&path, &target)?;
+        }
+    }
+    Ok(())
+}
+
+pub fn trash_world(config: &Config, id: &str, world: &str) -> Result<PathBuf> {
+    valid_id(world)?;
+    let session = WorldMutationSession::begin(config, id)?;
+    let game_dir = config.effective(id)?.instance_path(id)?;
+    require_world(&game_dir, world)?;
+    let trash_root = game_dir.join(".tui-mc-world-trash");
+    fs::create_dir_all(&trash_root)?;
+    let epoch = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let dst = trash_root.join(format!("{epoch}-{world}"));
+    fs::rename(session.saves.join(world), &dst).context("移出存档至回收站失败")?;
+    Ok(dst)
+}
+
+pub fn list_datapacks(config: &Config, id: &str, world: &str) -> Result<Vec<DatapackEntry>> {
+    let game_dir = config.effective(id)?.instance_path(id)?;
+    require_world(&game_dir, world)?;
+    let dp_dir = game_dir.join("saves").join(world).join("datapacks");
+    let Ok(rd) = fs::read_dir(&dp_dir) else {
+        return Ok(vec![]);
+    };
+    let mut entries = Vec::new();
+    for entry in rd.flatten() {
+        let filename = entry.file_name().to_string_lossy().into_owned();
+        let enabled = !filename.ends_with(".disabled");
+        let display_name = filename
+            .strip_suffix(".disabled")
+            .unwrap_or(&filename)
+            .to_owned();
+        let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
+        entries.push(DatapackEntry {
+            filename,
+            display_name,
+            enabled,
+            size,
+        });
+    }
+    entries.sort_by(|a, b| {
+        a.display_name
+            .to_lowercase()
+            .cmp(&b.display_name.to_lowercase())
+    });
+    Ok(entries)
+}
+
+pub fn toggle_datapack(config: &Config, id: &str, world: &str, filename: &str) -> Result<bool> {
+    valid_id(filename)?;
+    let game_dir = config.effective(id)?.instance_path(id)?;
+    require_world(&game_dir, world)?;
+    let dp_dir = game_dir.join("saves").join(world).join("datapacks");
+    let src = dp_dir.join(filename);
+    if !src.exists() {
+        bail!("数据包不存在：{filename}");
+    }
+    let (next_name, enabled) = if let Some(base) = filename.strip_suffix(".disabled") {
+        (base.to_owned(), true)
+    } else {
+        (format!("{filename}.disabled"), false)
+    };
+    let dst = dp_dir.join(&next_name);
+    if dst.exists() {
+        bail!("目标文件名已存在：{next_name}");
+    }
+    fs::rename(src, dst)?;
+    Ok(enabled)
+}
+
+pub fn import_datapack(config: &Config, id: &str, world: &str, src: &Path) -> Result<String> {
+    let game_dir = config.effective(id)?.instance_dir(id)?;
+    require_world(&game_dir, world)?;
+    if !src.is_file() {
+        bail!("数据包文件不存在：{}", src.display());
+    }
+    let filename = src
+        .file_name()
+        .and_then(|n| n.to_str())
+        .context("数据包文件名无效")?
+        .to_owned();
+    valid_id(&filename)?;
+    let dp_dir = game_dir.join("saves").join(world).join("datapacks");
+    fs::create_dir_all(&dp_dir)?;
+    let dst = dp_dir.join(&filename);
+    if dst.exists() {
+        bail!("数据包 {filename} 已存在，不会覆盖");
+    }
+    crate::storage::atomic_copy(&dst, &mut fs::File::open(src)?)?;
+    Ok(filename)
+}
+
+pub fn remove_datapack(config: &Config, id: &str, world: &str, filename: &str) -> Result<()> {
+    valid_id(filename)?;
+    let game_dir = config.effective(id)?.instance_path(id)?;
+    require_world(&game_dir, world)?;
+    let path = game_dir
+        .join("saves")
+        .join(world)
+        .join("datapacks")
+        .join(filename);
+    if path.is_dir() {
+        fs::remove_dir_all(path)?;
+    } else if path.is_file() {
+        fs::remove_file(path)?;
+    } else {
+        bail!("数据包不存在：{filename}");
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

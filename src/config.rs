@@ -19,6 +19,9 @@ pub struct InstanceSettings {
     pub quick_play_world: Option<String>,
     pub game_language: Option<String>,
     pub patch_natives: Option<bool>,
+    pub pre_launch_command: Option<String>,
+    pub wrapper_command: Option<String>,
+    pub post_exit_command: Option<String>,
 }
 #[cfg(test)]
 mod tests {
@@ -246,6 +249,9 @@ pub struct Config {
     pub patch_natives: bool,
     pub language: String,
     pub dual_instance_mode: bool,
+    pub pre_launch_command: String,
+    pub wrapper_command: String,
+    pub post_exit_command: String,
     #[serde(skip)]
     pub(crate) active_profile: Option<(String, serde_json::Value)>,
 }
@@ -276,6 +282,9 @@ impl Default for Config {
             patch_natives: true,
             language: "auto".into(),
             dual_instance_mode: false,
+            pre_launch_command: String::new(),
+            wrapper_command: String::new(),
+            post_exit_command: String::new(),
             active_profile: None,
         }
     }
@@ -343,7 +352,13 @@ impl Config {
             bail!("窗口宽高超出允许范围");
         }
         let parser = crate::argument_service::ArgumentParser::current();
-        for (name, value) in [("JVM 参数", &self.jvm_args), ("游戏参数", &self.game_args)] {
+        for (name, value) in [
+            ("JVM 参数", &self.jvm_args),
+            ("游戏参数", &self.game_args),
+            ("启动前命令", &self.pre_launch_command),
+            ("包装启动命令", &self.wrapper_command),
+            ("退出后命令", &self.post_exit_command),
+        ] {
             parser
                 .parse(value)
                 .with_context(|| format!("{name}格式错误"))?;

@@ -7,7 +7,7 @@ use super::{
     },
     App,
 };
-use crate::{content_pack_service, loader::Loader, localization::tr, mods};
+use crate::{backend::Message, content_pack_service, loader::Loader, localization::tr, mods};
 use crossterm::event::{
     self, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
@@ -161,21 +161,39 @@ impl App {
                                     }
                                 }
                                 super::file_picker::FilePickPurpose::BindAccountSkin => {
-                                    if let Some(acc) = self.accounts.active() {
-                                        let uuid = acc
-                                            .id
-                                            .strip_prefix("offline:")
-                                            .unwrap_or(&acc.profile_uuid);
-                                        if !uuid.is_empty() {
-                                            let res =
-                                                crate::skin_service::save_offline_skin(uuid, &path);
-                                            self.report(
-                                                res.map(|()| "皮肤已绑定并刷新头像".into()),
-                                            );
-                                        }
+                                    let uuid = self.pending_skin_uuid.take().or_else(|| {
+                                        self.accounts.active().map(|acc| {
+                                            acc.id
+                                                .strip_prefix("offline:")
+                                                .unwrap_or(&acc.profile_uuid)
+                                                .to_owned()
+                                        })
+                                    });
+                                    if let Some(uuid) = uuid.filter(|u| !u.is_empty()) {
+                                        let res =
+                                            crate::skin_service::save_offline_skin(&uuid, &path);
+                                        self.report(res.map(|()| "皮肤已绑定并刷新头像".into()));
                                     }
                                 }
-                                super::file_picker::FilePickPurpose::ImportDatapack(_) => {}
+                                super::file_picker::FilePickPurpose::ImportDatapack(world) => {
+                                    if let Some(id) = self.active_instance() {
+                                        let res = crate::worlds::import_datapack(
+                                            &self.config,
+                                            &id,
+                                            &world,
+                                            &path,
+                                        );
+                                        self.report(
+                                            res.map(|f| tformat!("已导入数据包：{f}", f = f)),
+                                        );
+                                        if let Ok(dps) =
+                                            crate::worlds::list_datapacks(&self.config, &id, &world)
+                                        {
+                                            self.world_datapacks = Some((world, dps, 0));
+                                        }
+                                        self.sync_managed_data();
+                                    }
+                                }
                             }
                         }
                     } else {
@@ -188,6 +206,120 @@ impl App {
                     self.file_picker = Some(picker);
                 }
                 _ => self.file_picker = Some(picker),
+            }
+            return false;
+        }
+
+        if let Some((candidates, mut sel)) = self.options_sync_picker.take() {
+            let count = candidates.len();
+            match key.code {
+                KeyCode::Esc | KeyCode::Char('q') => {}
+                KeyCode::Up | KeyCode::Char('k') if count > 0 => {
+                    sel = (sel + count - 1) % count;
+                    self.options_sync_picker = Some((candidates, sel));
+                }
+                KeyCode::Down | KeyCode::Char('j') if count > 0 => {
+                    sel = (sel + 1) % count;
+                    self.options_sync_picker = Some((candidates, sel));
+                }
+                KeyCode::Enter if count > 0 => {
+                    if let Some(to_id) = self.active_instance() {
+                        let from_id = &candidates[sel.min(count - 1)];
+                        let res = crate::options_preset_service::sync_options(
+                            &self.config,
+                            from_id,
+                            &to_id,
+                        );
+                        self.report(res.map(|n| {
+                            tformat!(
+                                "已从 {from_id} 同步 {n} 项键位与画质设置",
+                                from_id = from_id,
+                                n = n
+                            )
+                        }));
+                    }
+                }
+                _ => self.options_sync_picker = Some((candidates, sel)),
+            }
+            return false;
+        }
+
+        if let Some((worlds, mut sel)) = self.lan_worlds_modal.take() {
+            let count = worlds.len();
+            match key.code {
+                KeyCode::Esc | KeyCode::Char('q') => {}
+                KeyCode::Up | KeyCode::Char('k') if count > 0 => {
+                    sel = (sel + count - 1) % count;
+                    self.lan_worlds_modal = Some((worlds, sel));
+                }
+                KeyCode::Down | KeyCode::Char('j') if count > 0 => {
+                    sel = (sel + 1) % count;
+                    self.lan_worlds_modal = Some((worlds, sel));
+                }
+                KeyCode::Enter | KeyCode::Char(' ') if count > 0 => {
+                    let w = &worlds[sel.min(count - 1)];
+                    if let Some(id) = self.active_instance() {
+                        self.launch_server_quickplay(id, format!("{}:{}", w.host, w.port));
+                    }
+                }
+                KeyCode::Char('a') if count > 0 => {
+                    let w = &worlds[sel.min(count - 1)];
+                    if let Some(id) = self.active_instance() {
+                        let res = crate::server_list_service::add(
+                            &self.config,
+                            &id,
+                            &w.motd,
+                            &format!("{}:{}", w.host, w.port),
+                        );
+                        self.report(res.map(|()| "已添加到服务器列表".into()));
+                        self.sync_managed_data();
+                    }
+                }
+                _ => self.lan_worlds_modal = Some((worlds, sel)),
+            }
+            return false;
+        }
+
+        if let Some((api_root, access_token, client_token, profiles, mut sel)) =
+            self.ygg_profiles_modal.take()
+        {
+            let count = profiles.len();
+            match key.code {
+                KeyCode::Esc | KeyCode::Char('q') => {}
+                KeyCode::Up | KeyCode::Char('k') if count > 0 => {
+                    sel = (sel + count - 1) % count;
+                    self.ygg_profiles_modal =
+                        Some((api_root, access_token, client_token, profiles, sel));
+                }
+                KeyCode::Down | KeyCode::Char('j') if count > 0 => {
+                    sel = (sel + 1) % count;
+                    self.ygg_profiles_modal =
+                        Some((api_root, access_token, client_token, profiles, sel));
+                }
+                KeyCode::Enter if count > 0 && self.task.is_none() => {
+                    let chosen = profiles[sel.min(count - 1)].clone();
+                    self.work(super::state::WorkKind::Other, move |b| {
+                        let (na, nc, _) = crate::yggdrasil_service::refresh_with_profile(
+                            &b.client,
+                            &api_root,
+                            &access_token,
+                            &client_token,
+                            Some(&chosen),
+                        )?;
+                        let acc = crate::yggdrasil_service::build_account(
+                            &api_root,
+                            &chosen.id,
+                            &chosen.name,
+                        );
+                        let name = acc.name.clone();
+                        crate::yggdrasil_service::commit_yggdrasil_account(acc, &na, &nc)?;
+                        Ok(tformat!("外置登录成功：{name}", name = name))
+                    });
+                }
+                _ => {
+                    self.ygg_profiles_modal =
+                        Some((api_root, access_token, client_token, profiles, sel))
+                }
             }
             return false;
         }
@@ -443,6 +575,12 @@ impl App {
                     let q = browser.query.clone();
                     self.editor = Some(Editor::new(EditKind::ModpackQuery, q));
                 }
+                KeyCode::Char('s') if self.task.is_none() => {
+                    self.online_source = self.online_source.toggle();
+                    let q = browser.query.clone();
+                    let mc = browser.mc_version.clone();
+                    self.search_modpacks(q, mc, 0);
+                }
                 KeyCode::Char('m') if self.task.is_none() => {
                     let next_mc = if browser.mc_version.is_some() {
                         None
@@ -679,6 +817,11 @@ impl App {
                 self.refresh_local_instances();
                 self.focus = PaneFocus::Left;
             }
+            ConfirmModal::RemoveWorld { instance, world } => {
+                let result = crate::worlds::trash_world(&self.config, &instance, &world);
+                self.report(result.map(|dst| tformat!("存档已移至回收站：{}", dst.display())));
+                self.sync_managed_data();
+            }
             ConfirmModal::RemoveAccount { id, .. } => {
                 let result = self.accounts.remove(&id);
                 self.report(result.map(|_| "账户与本机凭证已移除".into()));
@@ -770,7 +913,7 @@ impl App {
                     self.restore_instance_selection();
                     self.sync_selection_to_managed();
                 }
-                KeyCode::Char('g') => self.trigger_overview_action(8),
+                KeyCode::Char('g') => self.trigger_overview_action(9),
                 KeyCode::Char('x') => self.trigger_overview_action(1),
                 KeyCode::Char('b') => self.trigger_overview_action(2),
                 KeyCode::Char('d') => self.trigger_overview_action(3),
@@ -778,7 +921,7 @@ impl App {
                 KeyCode::F(2) => self.trigger_overview_action(5),
                 KeyCode::Char('t') => self.trigger_overview_action(6),
                 KeyCode::Char('e') => self.trigger_overview_action(7),
-                KeyCode::Delete => self.trigger_overview_action(10),
+                KeyCode::Delete => self.trigger_overview_action(11),
                 KeyCode::Char('f') => self.install_loader_shortcut(Loader::Fabric, false),
                 KeyCode::Char('u') => self.install_loader_shortcut(Loader::Quilt, false),
                 KeyCode::Char('h') => {
@@ -823,6 +966,8 @@ impl App {
                 } else if self.wb_tab == WorkbenchTab::Mods && self.mod_removed.is_some() {
                     self.mod_removed = None;
                     self.mod_sel = 0;
+                } else if self.wb_tab == WorkbenchTab::Worlds && self.world_datapacks.is_some() {
+                    self.world_datapacks = None;
                 } else {
                     self.focus = PaneFocus::Left;
                 }
@@ -845,6 +990,17 @@ impl App {
                 match key.code {
                     KeyCode::Enter => self.trigger_overview_action(self.wb_overview_sel),
                     KeyCode::Char(' ') => self.trigger_overview_action(0),
+                    KeyCode::Char('s') if self.task.is_none() => {
+                        self.work(super::state::WorkKind::Other, |b| {
+                            let found = crate::lan_share_service::scan_lan_worlds(1200)?;
+                            let count = found.len();
+                            let _ = b.tx.send(Message::LanWorlds(found));
+                            Ok(tformat!(
+                                "局域网扫描完成，发现 {count} 个房间",
+                                count = count
+                            ))
+                        });
+                    }
                     _ => {}
                 }
             }
@@ -881,6 +1037,38 @@ impl App {
                         }
                     }
                     KeyCode::Char('g') => self.switch_page(PrimaryPage::Settings),
+                    KeyCode::Char('s') if self.task.is_none() => {
+                        if let Some(id) = self.active_instance() {
+                            let candidates: Vec<String> = self
+                                .local
+                                .iter()
+                                .filter(|other| *other != &id)
+                                .filter(|other| {
+                                    self.config
+                                        .effective(other)
+                                        .and_then(|c| c.instance_path(other))
+                                        .is_ok_and(|p| p.join("options.txt").is_file())
+                                })
+                                .cloned()
+                                .collect();
+                            if candidates.is_empty() {
+                                self.log(tr("未找到包含 options.txt 的其他实例"));
+                            } else {
+                                self.options_sync_picker = Some((candidates, 0));
+                            }
+                        }
+                    }
+                    KeyCode::Char('s') if self.task.is_none() => {
+                        self.work(super::state::WorkKind::Other, |b| {
+                            let found = crate::lan_share_service::scan_lan_worlds(1200)?;
+                            let count = found.len();
+                            let _ = b.tx.send(Message::LanWorlds(found));
+                            Ok(tformat!(
+                                "局域网扫描完成，发现 {count} 个房间",
+                                count = count
+                            ))
+                        });
+                    }
                     _ => {}
                 }
             }
@@ -939,6 +1127,11 @@ impl App {
                     }
                     KeyCode::Char('b') if self.task.is_none() => {
                         self.editor = Some(Editor::new(EditKind::ModQuery, self.mod_query.clone()));
+                    }
+                    KeyCode::Char('s') if self.mod_search.is_some() && self.task.is_none() => {
+                        self.online_source = self.online_source.toggle();
+                        let q = self.mod_query.clone();
+                        self.search_online_mods(q, 0);
                     }
                     KeyCode::Char('c')
                         if self.task.is_none()
@@ -1030,6 +1223,17 @@ impl App {
                             && self.mod_removed.is_none() =>
                     {
                         self.show_selected_mod_info();
+                    }
+                    KeyCode::Char('s') if self.task.is_none() => {
+                        self.work(super::state::WorkKind::Other, |b| {
+                            let found = crate::lan_share_service::scan_lan_worlds(1200)?;
+                            let count = found.len();
+                            let _ = b.tx.send(Message::LanWorlds(found));
+                            Ok(tformat!(
+                                "局域网扫描完成，发现 {count} 个房间",
+                                count = count
+                            ))
+                        });
                     }
                     _ => {}
                 }
@@ -1147,10 +1351,90 @@ impl App {
                             self.focus = PaneFocus::Left;
                         }
                     }
+                    KeyCode::Char('s') if self.task.is_none() => {
+                        self.work(super::state::WorkKind::Other, |b| {
+                            let found = crate::lan_share_service::scan_lan_worlds(1200)?;
+                            let count = found.len();
+                            let _ = b.tx.send(Message::LanWorlds(found));
+                            Ok(tformat!(
+                                "局域网扫描完成，发现 {count} 个房间",
+                                count = count
+                            ))
+                        });
+                    }
                     _ => {}
                 }
             }
             WorkbenchTab::Worlds => {
+                if let Some((world_name, dps, mut sel)) = self.world_datapacks.take() {
+                    let count = dps.len();
+                    if move_cursor(&mut sel, count, key.code) {
+                        self.world_datapacks = Some((world_name, dps, sel));
+                        return;
+                    }
+                    match key.code {
+                        KeyCode::Esc | KeyCode::Backspace => {}
+                        KeyCode::Char(' ') | KeyCode::Enter if count > 0 && self.task.is_none() => {
+                            if let Some(id) = self.active_instance() {
+                                let file = dps[sel.min(count - 1)].filename.clone();
+                                let res = crate::worlds::toggle_datapack(
+                                    &self.config,
+                                    &id,
+                                    &world_name,
+                                    &file,
+                                );
+                                self.report(res.map(|en| {
+                                    if en {
+                                        "数据包已启用".into()
+                                    } else {
+                                        "数据包已禁用".into()
+                                    }
+                                }));
+                                if let Ok(updated) =
+                                    crate::worlds::list_datapacks(&self.config, &id, &world_name)
+                                {
+                                    self.world_datapacks = Some((
+                                        world_name,
+                                        updated,
+                                        sel.min(count.saturating_sub(1)),
+                                    ));
+                                }
+                                self.sync_managed_data();
+                            }
+                        }
+                        KeyCode::Char('a') | KeyCode::Char('i') if self.task.is_none() => {
+                            self.world_datapacks = Some((world_name.clone(), dps, sel));
+                            self.file_picker = Some(super::file_picker::FilePickerModal::open(
+                                super::file_picker::FilePickPurpose::ImportDatapack(world_name),
+                                &self.config.game_dir,
+                            ));
+                        }
+                        KeyCode::Delete if count > 0 && self.task.is_none() => {
+                            if let Some(id) = self.active_instance() {
+                                let file = dps[sel.min(count - 1)].filename.clone();
+                                let res = crate::worlds::remove_datapack(
+                                    &self.config,
+                                    &id,
+                                    &world_name,
+                                    &file,
+                                );
+                                self.report(res.map(|()| "数据包已移除".into()));
+                                if let Ok(updated) =
+                                    crate::worlds::list_datapacks(&self.config, &id, &world_name)
+                                {
+                                    self.world_datapacks = Some((
+                                        world_name,
+                                        updated,
+                                        sel.min(count.saturating_sub(1)),
+                                    ));
+                                }
+                                self.sync_managed_data();
+                            }
+                        }
+                        _ => self.world_datapacks = Some((world_name, dps, sel)),
+                    }
+                    return;
+                }
                 if move_cursor(&mut self.world_sel, self.world_list.len(), key.code) {
                     return;
                 }
@@ -1186,7 +1470,66 @@ impl App {
                         }
                     }
                     KeyCode::Char('i') if self.task.is_none() => {
-                        self.editor = Some(Editor::new(EditKind::ImportWorldZip, String::new()));
+                        self.file_picker = Some(super::file_picker::FilePickerModal::open(
+                            super::file_picker::FilePickPurpose::ImportWorldZip,
+                            &self.config.game_dir,
+                        ));
+                    }
+                    KeyCode::Char('d') if self.task.is_none() => {
+                        if let (Some(id), Some(world)) = (
+                            self.active_instance(),
+                            self.world_list.get(self.world_sel).map(|w| w.name.clone()),
+                        ) {
+                            match crate::worlds::list_datapacks(&self.config, &id, &world) {
+                                Ok(dps) => self.world_datapacks = Some((world, dps, 0)),
+                                Err(e) => self.log(format!("{e:#}")),
+                            }
+                        }
+                    }
+                    KeyCode::Char('g') => {
+                        if let (Some(id), Some(world)) = (
+                            self.active_instance(),
+                            self.world_list.get(self.world_sel).map(|w| w.name.clone()),
+                        ) {
+                            let res = crate::worlds::open_dir(&self.config, &id, &world);
+                            self.report(res.map(|p| tformat!("已打开存档目录：{}", p.display())));
+                        }
+                    }
+                    KeyCode::F(2) if self.task.is_none() => {
+                        if let Some(world) = self.world_list.get(self.world_sel) {
+                            self.editor =
+                                Some(Editor::new(EditKind::RenameWorld, world.name.clone()));
+                        }
+                    }
+                    KeyCode::Char('t') if self.task.is_none() => {
+                        if let Some(world) = self.world_list.get(self.world_sel) {
+                            self.editor = Some(Editor::new(
+                                EditKind::CloneWorld,
+                                format!("{}-copy", world.name),
+                            ));
+                        }
+                    }
+                    KeyCode::Delete if self.task.is_none() => {
+                        if let (Some(id), Some(world)) = (
+                            self.active_instance(),
+                            self.world_list.get(self.world_sel).map(|w| w.name.clone()),
+                        ) {
+                            self.confirm = Some(ConfirmModal::RemoveWorld {
+                                instance: id,
+                                world,
+                            });
+                        }
+                    }
+                    KeyCode::Char('s') if self.task.is_none() => {
+                        self.work(super::state::WorkKind::Other, |b| {
+                            let found = crate::lan_share_service::scan_lan_worlds(1200)?;
+                            let count = found.len();
+                            let _ = b.tx.send(Message::LanWorlds(found));
+                            Ok(tformat!(
+                                "局域网扫描完成，发现 {count} 个房间",
+                                count = count
+                            ))
+                        });
                     }
                     _ => {}
                 }
@@ -1266,6 +1609,17 @@ impl App {
                             }
                         }
                     }
+                    KeyCode::Char('s') if self.task.is_none() => {
+                        self.work(super::state::WorkKind::Other, |b| {
+                            let found = crate::lan_share_service::scan_lan_worlds(1200)?;
+                            let count = found.len();
+                            let _ = b.tx.send(Message::LanWorlds(found));
+                            Ok(tformat!(
+                                "局域网扫描完成，发现 {count} 个房间",
+                                count = count
+                            ))
+                        });
+                    }
                     _ => {}
                 }
             }
@@ -1318,6 +1672,17 @@ impl App {
                             self.refresh_local_instances();
                             self.sync_managed_data();
                         }
+                    }
+                    KeyCode::Char('s') if self.task.is_none() => {
+                        self.work(super::state::WorkKind::Other, |b| {
+                            let found = crate::lan_share_service::scan_lan_worlds(1200)?;
+                            let count = found.len();
+                            let _ = b.tx.send(Message::LanWorlds(found));
+                            Ok(tformat!(
+                                "局域网扫描完成，发现 {count} 个房间",
+                                count = count
+                            ))
+                        });
                     }
                     _ => {}
                 }
@@ -1386,8 +1751,10 @@ impl App {
                 KeyCode::Char('m') => self.trigger_account_action(2),
                 KeyCode::F(5) => self.trigger_account_action(3),
                 KeyCode::Char('n') => self.trigger_account_action(4),
-                KeyCode::Char('K') => self.trigger_account_action(5),
-                KeyCode::Char('d') | KeyCode::Delete => self.trigger_account_action(6),
+                KeyCode::Char('y') => self.trigger_account_action(5),
+                KeyCode::Char('s') => self.trigger_account_action(6),
+                KeyCode::Char('K') => self.trigger_account_action(7),
+                KeyCode::Char('d') | KeyCode::Delete => self.trigger_account_action(8),
                 _ => {}
             }
         } else {
@@ -1405,8 +1772,10 @@ impl App {
                 KeyCode::Char('m') => self.trigger_account_action(2),
                 KeyCode::F(5) => self.trigger_account_action(3),
                 KeyCode::Char('n') => self.trigger_account_action(4),
-                KeyCode::Char('K') => self.trigger_account_action(5),
-                KeyCode::Char('d') | KeyCode::Delete => self.trigger_account_action(6),
+                KeyCode::Char('y') => self.trigger_account_action(5),
+                KeyCode::Char('s') => self.trigger_account_action(6),
+                KeyCode::Char('K') => self.trigger_account_action(7),
+                KeyCode::Char('d') | KeyCode::Delete => self.trigger_account_action(8),
                 _ => {}
             }
         }
@@ -1461,6 +1830,17 @@ impl App {
                             });
                         }
                     }
+                    KeyCode::Char('s') if self.task.is_none() => {
+                        self.work(super::state::WorkKind::Other, |b| {
+                            let found = crate::lan_share_service::scan_lan_worlds(1200)?;
+                            let count = found.len();
+                            let _ = b.tx.send(Message::LanWorlds(found));
+                            Ok(tformat!(
+                                "局域网扫描完成，发现 {count} 个房间",
+                                count = count
+                            ))
+                        });
+                    }
                     _ => {}
                 }
             } else if self.settings_cat == 6 {
@@ -1479,6 +1859,17 @@ impl App {
                     match key.code {
                         KeyCode::Enter => self.edit_or_toggle_setting(None, idx, false),
                         KeyCode::Char(' ') => self.edit_or_toggle_setting(None, idx, true),
+                        KeyCode::Char('s') if self.task.is_none() => {
+                            self.work(super::state::WorkKind::Other, |b| {
+                                let found = crate::lan_share_service::scan_lan_worlds(1200)?;
+                                let count = found.len();
+                                let _ = b.tx.send(Message::LanWorlds(found));
+                                Ok(tformat!(
+                                    "局域网扫描完成，发现 {count} 个房间",
+                                    count = count
+                                ))
+                            });
+                        }
                         _ => {}
                     }
                 }
@@ -1541,6 +1932,9 @@ impl App {
             || self.loader_picker.is_some()
             || self.file_picker.is_some()
             || self.crash_modal.is_some()
+            || self.options_sync_picker.is_some()
+            || self.lan_worlds_modal.is_some()
+            || self.ygg_profiles_modal.is_some()
     }
 
     pub(super) fn mouse(&mut self, event: MouseEvent) {
@@ -1655,6 +2049,20 @@ impl App {
                             }
                             let clicked_idx = offset + ((row - rect.y) / row_height) as usize;
                             if clicked_idx < count {
+                                if self.page == PrimaryPage::Play && pane == PaneFocus::Left {
+                                    if let Some(super::state::InstanceListRow::GroupHeader {
+                                        modded,
+                                        ..
+                                    }) = self.visible_instance_rows().get(clicked_idx).cloned()
+                                    {
+                                        self.focus = pane;
+                                        self.instance_sel = clicked_idx;
+                                        let g = if modded { 0 } else { 1 };
+                                        self.instance_group_collapsed[g] =
+                                            !self.instance_group_collapsed[g];
+                                        return;
+                                    }
+                                }
                                 let already_focused = self.focus == pane;
                                 self.focus = pane;
                                 let already_selected = self.select_in_pane(pane, clicked_idx);
@@ -1738,6 +2146,24 @@ impl App {
                 let _ = self.key(event::KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
             } else {
                 picker.selected = idx;
+            }
+        } else if let Some((_, sel)) = &mut self.options_sync_picker {
+            if *sel == idx {
+                let _ = self.key(event::KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+            } else {
+                *sel = idx;
+            }
+        } else if let Some((_, sel)) = &mut self.lan_worlds_modal {
+            if *sel == idx {
+                let _ = self.key(event::KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+            } else {
+                *sel = idx;
+            }
+        } else if let Some((_, _, _, _, sel)) = &mut self.ygg_profiles_modal {
+            if *sel == idx {
+                let _ = self.key(event::KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+            } else {
+                *sel = idx;
             }
         }
     }

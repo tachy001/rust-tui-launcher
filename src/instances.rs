@@ -325,6 +325,15 @@ pub(crate) fn override_state(
         if local.patch_natives.is_some() {
             merged.patch_natives = local.patch_natives;
         }
+        if local.pre_launch_command.is_some() {
+            merged.pre_launch_command = local.pre_launch_command.clone();
+        }
+        if local.wrapper_command.is_some() {
+            merged.wrapper_command = local.wrapper_command.clone();
+        }
+        if local.post_exit_command.is_some() {
+            merged.post_exit_command = local.post_exit_command.clone();
+        }
     }
     Ok((merged, persisted.force_isolated))
 }
@@ -344,6 +353,9 @@ fn clear_field_in(settings: &mut crate::config::InstanceSettings, index: usize) 
         18 => settings.patch_natives = None,
         19 => settings.auto_memory = None,
         20 => settings.min_memory_mb = None,
+        22 => settings.pre_launch_command = None,
+        23 => settings.wrapper_command = None,
+        24 => settings.post_exit_command = None,
         _ => {}
     }
 }
@@ -791,6 +803,7 @@ impl CloneSnapshot {
             quick_play_world: Some(effective.quick_play_world.clone()),
             game_language: Some(effective.game_language.clone()),
             patch_natives: Some(effective.patch_natives),
+            ..Default::default()
         };
         let mut records = vec![];
         for (source, relative) in files {

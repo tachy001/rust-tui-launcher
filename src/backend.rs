@@ -69,6 +69,13 @@ pub enum Message {
         id: String,
         crash_summary: Option<String>,
     },
+    LanWorlds(Vec<crate::lan_share_service::LanWorld>),
+    YggProfiles {
+        api_root: String,
+        access_token: String,
+        client_token: String,
+        profiles: Vec<crate::yggdrasil_service::YggdrasilProfile>,
+    },
 }
 pub(crate) fn download_entry_for(entry: &Value, dest: &Path) -> Result<Download> {
     download_entry(entry, dest)
@@ -809,6 +816,27 @@ impl Backend {
             }
         }
         self.control.check()?;
+        if !config.pre_launch_command.trim().is_empty() {
+            let tokens = crate::argument_service::ArgumentParser::current()
+                .parse(&config.pre_launch_command)
+                .context("启动前命令格式错误")?;
+            if let Some((prog, args)) = tokens.split_first() {
+                self.log(format!("执行启动前命令：{}", config.pre_launch_command));
+                let status = Command::new(prog)
+                    .args(args)
+                    .current_dir(&game_dir)
+                    .env("INST_ID", id)
+                    .env("INST_NAME", id)
+                    .env("INST_DIR", &game_dir)
+                    .env("INST_MC_DIR", &game_dir)
+                    .env("INST_JAVA", &runtime.path)
+                    .status()
+                    .with_context(|| format!("启动前命令执行失败：{prog}"))?;
+                if !status.success() {
+                    bail!("启动前命令返回非零状态：{status}");
+                }
+            }
+        }
         let launch_started = std::time::SystemTime::now();
         let started_epoch = launch_started
             .duration_since(std::time::UNIX_EPOCH)
@@ -817,7 +845,20 @@ impl Backend {
         let run_timer = std::time::Instant::now();
         let output = fs::File::create(&log_path)?;
         let mut tail = crate::logs::LogTail::open(&log_path)?;
-        let mut command = Command::new(&runtime.path);
+        let mut command = if !config.wrapper_command.trim().is_empty() {
+            let tokens = crate::argument_service::ArgumentParser::current()
+                .parse(&config.wrapper_command)
+                .context("包装启动命令格式错误")?;
+            if let Some((prog, args)) = tokens.split_first() {
+                let mut cmd = Command::new(prog);
+                cmd.args(args).arg(&runtime.path);
+                cmd
+            } else {
+                Command::new(&runtime.path)
+            }
+        } else {
+            Command::new(&runtime.path)
+        };
         let environment = crate::java_environment_service::JavaEnvironment;
         let removed = environment.apply(&mut command);
         command
@@ -856,6 +897,31 @@ impl Backend {
             },
             |warning| self.log(redact_token(&warning, &session.access_token)),
         ).context("游戏监控未完成；若清理仍失败，目录锁将保留至启动器退出，请先确认游戏及其子进程已停止")?;
+        if !config.post_exit_command.trim().is_empty() {
+            if let Ok(tokens) =
+                crate::argument_service::ArgumentParser::current().parse(&config.post_exit_command)
+            {
+                if let Some((prog, args)) = tokens.split_first() {
+                    self.log(format!("执行退出后命令：{}", config.post_exit_command));
+                    match Command::new(prog)
+                        .args(args)
+                        .current_dir(&game_dir)
+                        .env("INST_ID", id)
+                        .env("INST_NAME", id)
+                        .env("INST_DIR", &game_dir)
+                        .env("INST_MC_DIR", &game_dir)
+                        .env("INST_JAVA", &runtime.path)
+                        .status()
+                    {
+                        Ok(s) if !s.success() => {
+                            self.log(format!("退出后命令返回非零状态：{s}"));
+                        }
+                        Err(e) => self.log(format!("退出后命令执行失败：{e}")),
+                        Ok(_) => {}
+                    }
+                }
+            }
+        }
         drop(child);
         let _ = crate::instances::record_play_session(
             &config,

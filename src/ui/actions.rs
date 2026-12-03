@@ -274,18 +274,26 @@ impl App {
                 self.editor_instance = Some(id.clone());
                 self.editor = Some(Editor::new(EditKind::ExportPack, format!("{id}.mrpack")));
             }
-            8 => match crate::instances::open_instance_dir(&self.config, &id) {
+            8 => {
+                self.editor_instance = Some(id.clone());
+                let ext = if cfg!(windows) { "bat" } else { "sh" };
+                self.editor = Some(Editor::new(
+                    EditKind::ExportLaunchScript,
+                    format!("{id}-launch.{ext}"),
+                ));
+            }
+            9 => match crate::instances::open_instance_dir(&self.config, &id) {
                 Ok(dir) => self.log(tformat!("已打开实例目录：{}", dir.display())),
                 Err(e) => self.log(format!("{e:#}")),
             },
-            9 => {
+            10 => {
                 self.editor_instance = Some(id.clone());
                 self.editor = Some(Editor::new(
                     EditKind::ExportDiagnosis,
                     format!("{id}-diagnosis.zip"),
                 ));
             }
-            10 => {
+            11 => {
                 self.confirm = Some(ConfirmModal::RemoveInstance(id));
             }
             _ => {}
@@ -328,6 +336,9 @@ impl App {
                 18 => instance.patch_natives = Some(parse_bool(value)?),
                 19 => instance.auto_memory = Some(parse_bool(value)?),
                 20 => instance.min_memory_mb = Some(value.parse().context("内存必须为整数 MB")?),
+                22 => instance.pre_launch_command = Some(value.into()),
+                23 => instance.wrapper_command = Some(value.into()),
+                24 => instance.post_exit_command = Some(value.into()),
                 _ => bail!("此项为全局设置，请在全局设置页修改"),
             }
             crate::instances::save_settings(&candidate, id)?;
@@ -365,6 +376,9 @@ impl App {
                 19 => candidate.auto_memory = parse_bool(value)?,
                 20 => candidate.min_memory_mb = value.parse().context("内存必须为整数 MB")?,
                 21 => candidate.dual_instance_mode = parse_bool(value)?,
+                22 => candidate.pre_launch_command = value.into(),
+                23 => candidate.wrapper_command = value.into(),
+                24 => candidate.post_exit_command = value.into(),
                 _ => bail!("无效设置项"),
             }
             candidate.save()?;
@@ -530,7 +544,10 @@ impl App {
     pub(super) fn trigger_download_action(&mut self, action: usize) {
         if action == 6 {
             if self.task.is_none() {
-                self.editor = Some(Editor::new(EditKind::ImportPackPath, String::new()));
+                self.file_picker = Some(super::file_picker::FilePickerModal::open(
+                    super::file_picker::FilePickPurpose::ImportModpack,
+                    &self.config.game_dir,
+                ));
             }
             return;
         }
@@ -605,9 +622,42 @@ impl App {
                 ));
             }
             5 => {
-                self.editor = Some(Editor::new(EditKind::CurseKey, String::new()));
+                self.pending_ygg = None;
+                self.editor = Some(Editor::new(
+                    EditKind::YggServer,
+                    "https://littleskin.cn/api/yggdrasil",
+                ));
             }
             6 => {
+                let target_acc = self
+                    .accounts
+                    .entries
+                    .get(self.account_sel)
+                    .filter(|a| a.kind == crate::accounts::AccountKind::Offline)
+                    .or_else(|| {
+                        self.accounts
+                            .active()
+                            .filter(|a| a.kind == crate::accounts::AccountKind::Offline)
+                    });
+                if let Some(acc) = target_acc {
+                    let uuid = acc
+                        .id
+                        .strip_prefix("offline:")
+                        .unwrap_or(&acc.profile_uuid)
+                        .to_owned();
+                    self.pending_skin_uuid = Some(uuid);
+                    self.file_picker = Some(super::file_picker::FilePickerModal::open(
+                        super::file_picker::FilePickPurpose::BindAccountSkin,
+                        &self.config.game_dir,
+                    ));
+                } else {
+                    self.log(tr("请先选择或添加一个离线账户"));
+                }
+            }
+            7 => {
+                self.editor = Some(Editor::new(EditKind::CurseKey, String::new()));
+            }
+            8 => {
                 if let Some(account) = self.accounts.entries.get(self.account_sel) {
                     self.confirm = Some(ConfirmModal::RemoveAccount {
                         id: account.id.clone(),
@@ -625,8 +675,25 @@ impl App {
             return;
         };
         let config = self.config.clone();
+        let source = self.online_source;
         self.work(WorkKind::Other, move |b| {
-            let result = b.search_mods(&config, &id, &query, offset)?;
+            let result = match source {
+                super::state::OnlineSource::Modrinth => {
+                    b.search_mods(&config, &id, &query, offset)?
+                }
+                super::state::OnlineSource::CurseForge => {
+                    let target = crate::modrinth::target(&config, &id)?;
+                    crate::curseforge_search_service::search_projects(
+                        &b,
+                        &config.download_source,
+                        6,
+                        &query,
+                        Some(&target.minecraft),
+                        Some(&target.loader),
+                        offset,
+                    )?
+                }
+            };
             let total = result.total_hits;
             let _ = b.tx.send(Message::ModSearch {
                 instance: id,
@@ -642,7 +709,18 @@ impl App {
         if let Some(id) = self.active_instance() {
             let config = self.config.clone();
             self.work(WorkKind::Download, move |b| {
-                b.install_mod(&config, &id, &project, version.as_deref())
+                if project.starts_with("cf:") {
+                    let files = crate::curseforge_search_service::install_cf_mod(
+                        &b,
+                        &config,
+                        &id,
+                        &project,
+                        version.as_deref(),
+                    )?;
+                    Ok(tformat!("已安装 {}", files.join(", ")))
+                } else {
+                    b.install_mod(&config, &id, &project, version.as_deref())
+                }
             });
         }
     }
@@ -653,7 +731,18 @@ impl App {
                 let project = hit.project_id.clone();
                 let config = self.config.clone();
                 self.work(WorkKind::Other, move |b| {
-                    let versions = b.mod_versions(&config, &id, &project)?;
+                    let versions = if let Some(cf_str) = project.strip_prefix("cf:") {
+                        let cf_id: u64 = cf_str.parse().context("无效的 CurseForge 项目 ID")?;
+                        let target = crate::modrinth::target(&config, &id)?;
+                        crate::curseforge_search_service::list_mod_versions(
+                            &b,
+                            &config.download_source,
+                            cf_id,
+                            &target,
+                        )?
+                    } else {
+                        b.mod_versions(&config, &id, &project)?
+                    };
                     let count = versions.len();
                     let _ = b.tx.send(Message::ModVersions {
                         instance: id,
@@ -833,8 +922,25 @@ impl App {
         mc_version: Option<String>,
         offset: u64,
     ) {
+        let source = self.online_source;
+        let dl_source = self.config.download_source.clone();
         self.work(WorkKind::Other, move |b| {
-            let result = b.search_modpacks(&query, mc_version.as_deref(), offset)?;
+            let result = match source {
+                super::state::OnlineSource::Modrinth => {
+                    b.search_modpacks(&query, mc_version.as_deref(), offset)?
+                }
+                super::state::OnlineSource::CurseForge => {
+                    crate::curseforge_search_service::search_projects(
+                        &b,
+                        &dl_source,
+                        4471,
+                        &query,
+                        mc_version.as_deref(),
+                        None,
+                        offset,
+                    )?
+                }
+            };
             let total = result.total_hits;
             let _ = b.tx.send(Message::ModpackSearch {
                 query,
@@ -884,7 +990,7 @@ impl App {
             },
             3 => {
                 self.work(WorkKind::Other, |b| {
-                    crate::self_update_service::check_latest_release(&b.client)
+                    crate::self_update_service::perform_self_update(&b.client, &b.control)
                 });
             }
             4 => {
@@ -1117,10 +1223,23 @@ impl App {
                     let config = self.config.clone();
                     let requested = editor.text.trim().to_owned();
                     let req_opt = (!requested.is_empty()).then_some(requested);
+                    let mc_ver = self
+                        .modpack_browser
+                        .as_ref()
+                        .and_then(|b| b.mc_version.clone());
                     self.modpack_browser = None;
                     self.work(WorkKind::Download, move |b| {
-                        let id =
-                            b.install_online_modpack(&config, &project, req_opt.as_deref(), None)?;
+                        let id = if project.starts_with("cf:") {
+                            crate::curseforge_search_service::install_cf_modpack(
+                                &b,
+                                &config,
+                                &project,
+                                mc_ver.as_deref(),
+                                req_opt.as_deref(),
+                            )?
+                        } else {
+                            b.install_online_modpack(&config, &project, req_opt.as_deref(), None)?
+                        };
                         Ok(tformat!("整合包已导入：{id}", id = id))
                     });
                 }
@@ -1203,6 +1322,112 @@ impl App {
                     }
                     Ok(())
                 }
+            }
+            EditKind::ExportLaunchScript => {
+                if let Some(id) = self.editor_instance.clone() {
+                    let path = PathBuf::from(editor.text.trim().trim_matches('"'));
+                    crate::launch_script_service::export_launch_script(&self.config, &id, &path)
+                        .map(|()| {
+                            self.log(tformat!("启动脚本已导出：{}", path.display()));
+                        })
+                } else {
+                    Err(anyhow::anyhow!("未选择实例"))
+                }
+            }
+            EditKind::YggServer => {
+                match crate::yggdrasil_service::normalize_server_url(&editor.text) {
+                    Ok(server) => {
+                        self.pending_ygg = Some((server, String::new()));
+                        self.editor = Some(Editor::new(EditKind::YggUsername, String::new()));
+                        Ok(())
+                    }
+                    Err(e) => Err(e),
+                }
+            }
+            EditKind::YggUsername => {
+                let user = editor.text.trim().to_owned();
+                if user.is_empty() {
+                    Err(anyhow::anyhow!("外置登录账号不能为空"))
+                } else if let Some((server, _)) = self.pending_ygg.take() {
+                    self.pending_ygg = Some((server, user));
+                    self.editor = Some(Editor::new(EditKind::YggPassword, String::new()));
+                    Ok(())
+                } else {
+                    Ok(())
+                }
+            }
+            EditKind::YggPassword => {
+                let pass = editor.text.clone();
+                if pass.is_empty() {
+                    Err(anyhow::anyhow!("密码不能为空"))
+                } else if let Some((server, user)) = self.pending_ygg.take() {
+                    self.work(WorkKind::Other, move |b| {
+                        let (api_root, _) =
+                            crate::yggdrasil_service::discover_api_root(&b.client, &server)?;
+                        match crate::yggdrasil_service::authenticate(
+                            &b.client, &api_root, &user, &pass, None,
+                        )? {
+                            crate::yggdrasil_service::YggdrasilAuthOutcome::Authenticated {
+                                account,
+                                access_token,
+                                client_token,
+                            } => {
+                                let name = account.name.clone();
+                                crate::yggdrasil_service::commit_yggdrasil_account(
+                                    account,
+                                    &access_token,
+                                    &client_token,
+                                )?;
+                                Ok(tformat!("外置登录成功：{name}", name = name))
+                            }
+                            crate::yggdrasil_service::YggdrasilAuthOutcome::SelectProfile {
+                                profiles,
+                                access_token,
+                                client_token,
+                            } => {
+                                let _ = b.tx.send(Message::YggProfiles {
+                                    api_root,
+                                    access_token: access_token.to_string(),
+                                    client_token: client_token.to_string(),
+                                    profiles,
+                                });
+                                Ok("请选择外置账号下的游戏角色".into())
+                            }
+                        }
+                    });
+                    Ok(())
+                } else {
+                    Ok(())
+                }
+            }
+            EditKind::RenameWorld => {
+                if let (Some(id), Some(world)) = (
+                    self.active_instance(),
+                    self.world_list.get(self.world_sel).map(|w| w.name.clone()),
+                ) {
+                    let res = crate::worlds::rename_world(&self.config, &id, &world, &editor.text);
+                    if res.is_ok() {
+                        self.sync_managed_data();
+                        self.log(tformat!("存档已重命名为：{}", editor.text.trim()));
+                    }
+                    res
+                } else {
+                    Ok(())
+                }
+            }
+            EditKind::CloneWorld => {
+                if let (Some(id), Some(world)) = (
+                    self.active_instance(),
+                    self.world_list.get(self.world_sel).map(|w| w.name.clone()),
+                ) {
+                    let config = self.config.clone();
+                    let dst = editor.text.trim().to_owned();
+                    self.work(WorkKind::Other, move |b| {
+                        crate::worlds::clone_world(&config, &id, &world, &dst, &b.control)?;
+                        Ok(tformat!("存档已复制为：{dst}", dst = dst))
+                    });
+                }
+                Ok(())
             }
         };
 

@@ -153,6 +153,52 @@ impl Backend {
             &installed_id,
             target_id,
         )?;
+        let overlay_cache = crate::base_store_service::loader_cache_path(
+            &root,
+            &format!("forge-{artifact}-{full}"),
+        );
+        if overlay_cache.is_file() {
+            if let Some(expected_output) = &plan.output {
+                if expected_output.verify(&root, &self.control).is_ok() {
+                    if let Ok(bytes) = fs::read(&overlay_cache) {
+                        if let Ok(overlay) = serde_json::from_slice::<Value>(&bytes) {
+                            let profile =
+                                crate::loader_mutation_service::build_base_backed_profile(
+                                    &root,
+                                    &final_target,
+                                    game,
+                                    overlay,
+                                )?;
+                            let mut target_mut = crate::instance_service::InstanceMutation::begin(
+                                &root,
+                                &final_target,
+                            )?;
+                            self.install_profile_with_session(
+                                config,
+                                &final_target,
+                                profile,
+                                &mut target_mut,
+                            )?;
+                            if config.dual_instance_mode && target_id.is_none() {
+                                self.ensure_vanilla_instance_from_base(config, game)?;
+                            } else if let Some(bytes) = saved_game_json {
+                                let _ = crate::storage::atomic_write(
+                                    &game_dir.join(format!("{game}.json")),
+                                    &bytes,
+                                );
+                            } else if !game_dir_existed {
+                                let _ = fs::remove_dir_all(&game_dir);
+                            }
+                            self.log(format!(
+                                "{} 实例已就绪：{final_target}（复用缓存）",
+                                kind.name()
+                            ));
+                            return Ok(final_target);
+                        }
+                    }
+                }
+            }
+        }
         let id = installed_id.clone();
         let mut mutation = crate::instance_service::InstanceMutation::begin(&root, &id)?;
         if let Some(legacy) = plan.direct {
@@ -317,6 +363,9 @@ impl Backend {
                 .join(&installed_id)
                 .join(format!("{installed_id}.json"));
             let overlay: Value = serde_json::from_slice(&fs::read(&generated)?)?;
+            if let Ok(bytes) = serde_json::to_vec_pretty(&overlay) {
+                let _ = crate::storage::atomic_write(&overlay_cache, &bytes);
+            }
             drop(mutation);
             let profile = crate::loader_mutation_service::build_base_backed_profile(
                 &root,

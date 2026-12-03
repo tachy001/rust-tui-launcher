@@ -16,6 +16,7 @@ mod completions;
 mod config;
 mod content_pack_service;
 mod curseforge;
+mod curseforge_search_service;
 mod deflate_codec;
 mod diagnostics;
 mod download;
@@ -111,6 +112,7 @@ mod yggdrasil_service;
 
 use anyhow::Result;
 fn main() -> Result<()> {
+    self_update_service::cleanup_old_executable();
     let config = config::Config::load()?;
     cli::run(config, std::env::args().skip(1).collect())
 }

@@ -29,6 +29,8 @@ pub enum YggdrasilAuthOutcome {
     },
     SelectProfile {
         profiles: Vec<YggdrasilProfile>,
+        access_token: Zeroizing<String>,
+        client_token: Zeroizing<String>,
     },
 }
 
@@ -173,7 +175,11 @@ pub fn authenticate(
     if profiles.is_empty() {
         bail!("该外置账号下没有可用的游戏角色");
     }
-    Ok(YggdrasilAuthOutcome::SelectProfile { profiles })
+    Ok(YggdrasilAuthOutcome::SelectProfile {
+        profiles,
+        access_token,
+        client_token,
+    })
 }
 
 pub fn refresh_with_profile(

@@ -124,6 +124,9 @@ pub fn clear_key() -> Result<()> {
         Err(error) => Err(error).context("无法移除 API 密钥"),
     }
 }
+pub(crate) fn optional_key() -> Option<Zeroizing<String>> {
+    load_key().ok()
+}
 fn load_key() -> Result<Zeroizing<String>> {
     if let Ok(key) = std::env::var("CURSEFORGE_API_KEY") {
         if !key.trim().is_empty() {

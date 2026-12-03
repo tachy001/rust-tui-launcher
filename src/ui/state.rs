@@ -136,10 +136,33 @@ impl InstanceSort {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum OnlineSource {
+    Modrinth,
+    CurseForge,
+}
+
+impl OnlineSource {
+    pub fn toggle(self) -> Self {
+        match self {
+            Self::Modrinth => Self::CurseForge,
+            Self::CurseForge => Self::Modrinth,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Modrinth => "Modrinth",
+            Self::CurseForge => "CurseForge",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum ConfirmModal {
     StopGame,
     RemoveInstance(String),
+    RemoveWorld { instance: String, world: String },
     RemoveAccount { id: String, name: String },
     PurgeTrash { token: String, label: String },
 }
@@ -256,7 +279,7 @@ pub(super) struct CrashReportModal {
 
 // ── Static Definitions ─────────────────────────────────────────────────────
 
-pub(super) const OVERVIEW_ACTIONS: [(&str, &str, &str); 11] = [
+pub(super) const OVERVIEW_ACTIONS: [(&str, &str, &str); 12] = [
     (
         "▸",
         "启动游戏",
@@ -288,6 +311,11 @@ pub(super) const OVERVIEW_ACTIONS: [(&str, &str, &str); 11] = [
         "→",
         "导出整合包",
         "打包导出为 Modrinth .mrpack（不含存档与凭证）",
+    ),
+    (
+        "▸",
+        "导出启动脚本",
+        "生成可独立运行的 .bat / .ps1 / .sh 启动脚本",
     ),
     (
         "□",
@@ -341,7 +369,7 @@ pub(super) const DOWNLOAD_ACTIONS: [(&str, &str, &str); 8] = [
     ),
 ];
 
-pub(super) const ACCOUNT_ACTIONS: [(&str, &str, &str); 7] = [
+pub(super) const ACCOUNT_ACTIONS: [(&str, &str, &str); 9] = [
     (
         "●",
         "切换为当前账户",
@@ -362,6 +390,16 @@ pub(super) const ACCOUNT_ACTIONS: [(&str, &str, &str); 7] = [
         "+",
         "添加离线账户",
         "N · 创建离线角色，支持「用户名:UUID」迁移存档身份",
+    ),
+    (
+        "◈",
+        "外置登录 (Yggdrasil)",
+        "Y · 连接 LittleSkin 等皮肤站完成外置认证",
+    ),
+    (
+        "◈",
+        "绑定离线角色皮肤",
+        "S · 选择本地 .png 皮肤并实时生成像素头像",
     ),
     (
         "◈",
@@ -388,7 +426,7 @@ pub(super) const SETTINGS_CATEGORIES: [(&str, &str); 7] = [
         "通用与语言",
         "界面多语言切换、默认离线名称、游戏根目录与应用 ID",
     ),
-    ("全部设置", "在同一列表中浏览与修改所有 22 项启动器全局参数"),
+    ("全部设置", "在同一列表中浏览与修改所有 25 项启动器全局参数"),
     ("实例回收站", "查看已移除的游戏实例并原位恢复或彻底删除"),
     (
         "缓存与诊断",
@@ -398,15 +436,15 @@ pub(super) const SETTINGS_CATEGORIES: [(&str, &str); 7] = [
 
 pub(super) const SETTING_GROUPS: [&[usize]; 4] = [
     &[19, 2, 20, 4, 21, 8, 9, 13, 14, 17, 15],
-    &[1, 18, 5, 6],
+    &[1, 18, 5, 6, 22, 23, 24],
     &[11, 7, 12],
     &[16, 0, 3, 10],
 ];
 
-pub(super) const INSTANCE_SETTING_INDICES: [usize; 14] =
-    [1, 19, 2, 20, 4, 8, 9, 13, 14, 17, 15, 5, 6, 18];
+pub(super) const INSTANCE_SETTING_INDICES: [usize; 17] =
+    [1, 19, 2, 20, 4, 8, 9, 13, 14, 17, 15, 5, 6, 18, 22, 23, 24];
 
-pub(super) const SETTINGS: [&str; 22] = [
+pub(super) const SETTINGS: [&str; 25] = [
     "离线用户名",
     "Java 路径（auto 自动匹配）",
     "最大内存 / MB",
@@ -429,6 +467,9 @@ pub(super) const SETTINGS: [&str; 22] = [
     "自动分配内存（false 使用最大内存设置）",
     "最小内存 / MB（0 由 Java 决定）",
     "双实例分离模式（false 默认单实例 / true 原版与 Mod 分离）",
+    "启动前执行命令（如前置脚本，留空禁用）",
+    "包装启动命令（如 gamemoderun / mangohud，留空禁用）",
+    "退出后执行命令（如后置备份脚本，留空禁用）",
 ];
 
 pub(super) fn move_cursor(cursor: &mut usize, count: usize, code: KeyCode) -> bool {

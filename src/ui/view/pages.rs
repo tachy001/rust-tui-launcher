@@ -346,8 +346,8 @@ pub(super) fn draw_accounts(f: &mut Frame, app: &App, area: Rect) {
             .enumerate()
             .map(|(idx, (icon, title, desc))| {
                 let c = match idx {
-                    1 | 2 => INFO,
-                    6 => DANGER,
+                    1 | 2 | 5 => INFO,
+                    8 => DANGER,
                     _ => TEXT,
                 };
                 ListItem::new(vec![
@@ -402,7 +402,7 @@ fn draw_settings_categories(f: &mut Frame, app: &App, area: Rect, focused: bool)
         SETTING_GROUPS[3].len(),
         SETTINGS.len(),
         app.trash.len(),
-        3,
+        5,
     ];
 
     let items: Vec<ListItem> = SETTINGS_CATEGORIES
@@ -519,9 +519,9 @@ fn draw_settings_detail(f: &mut Frame, app: &App, area: Rect, focused: bool) {
                 Line::styled(format!("  {}", app.config.game_dir.display()), fg(MUTED)),
             ]),
             ListItem::new(vec![
-                Line::styled(format!("↻ {}", tr("检查启动器新版本")), bold(INFO)),
+                Line::styled(format!("↻ {}", tr("检查并自动更新启动器")), bold(INFO)),
                 Line::styled(
-                    format!("  {}", tr("查询 GitHub Releases 最新版本并提示更新")),
+                    format!("  {}", tr("查询 GitHub Releases 最新版本并原地下载替换可执行文件")),
                     fg(MUTED),
                 ),
             ]),

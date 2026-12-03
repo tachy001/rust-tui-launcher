@@ -32,6 +32,12 @@ pub(super) enum EditKind {
     ExportDiagnosis,
     CommandPalette,
     LoaderTargetId,
+    ExportLaunchScript,
+    YggServer,
+    YggUsername,
+    YggPassword,
+    RenameWorld,
+    CloneWorld,
 }
 
 pub(super) struct Editor {

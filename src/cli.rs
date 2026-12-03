@@ -1185,6 +1185,13 @@ pub fn run(config: Config, raw: Vec<String>) -> Result<()> {
                     runtime.path.display()
                 );
             }
+            "self-update" => {
+                let msg = crate::self_update_service::perform_self_update(
+                    &backend.client,
+                    &backend.control,
+                )?;
+                println!("{msg}");
+            }
             "fabric" | "quilt" => {
                 let (pos, target) = extract_target(&args[1..])?;
                 if !(1..=2).contains(&pos.len()) {
