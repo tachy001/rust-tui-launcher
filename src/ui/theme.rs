@@ -7,16 +7,11 @@ use ratatui::{
     Frame,
 };
 
-// ── Launcher Color Palette (Deep Slate + Minecraft Emerald) ────────────────
-pub const CANVAS_BG: Color = Color::Rgb(14, 17, 24);
-pub const PANEL_BG: Color = Color::Rgb(20, 24, 35);
-pub const CARD_BG: Color = Color::Rgb(27, 33, 48);
-pub const BAR_BG: Color = Color::Rgb(23, 28, 41);
-pub const SEL_BG: Color = Color::Rgb(35, 53, 68);
-pub const SEL_INACTIVE_BG: Color = Color::Rgb(29, 36, 52);
+// ── Launcher Color Palette (Transparent Glass + Minecraft Emerald) ───────────
+pub const BADGE_FG: Color = Color::Rgb(12, 16, 22);
 
-pub const BORDER: Color = Color::Rgb(50, 60, 84);
-pub const BORDER_SUBTLE: Color = Color::Rgb(38, 46, 66);
+pub const BORDER: Color = Color::Rgb(68, 82, 112);
+pub const BORDER_SUBTLE: Color = Color::Rgb(52, 64, 90);
 pub const BORDER_FOCUS: Color = Color::Rgb(98, 218, 150);
 
 pub const TEXT: Color = Color::Rgb(226, 233, 248);
@@ -48,12 +43,9 @@ pub fn pill(fg_color: Color, bg_color: Color) -> Style {
 
 pub fn row_highlight(focused: bool) -> Style {
     if focused {
-        Style::default()
-            .bg(SEL_BG)
-            .fg(ACCENT)
-            .add_modifier(Modifier::BOLD)
+        Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)
     } else {
-        Style::default().bg(SEL_INACTIVE_BG).fg(TEXT)
+        Style::default().fg(TEXT)
     }
 }
 
@@ -107,7 +99,7 @@ pub fn pad_right(text: &str, cols: usize) -> String {
     format!("{clipped}{}", " ".repeat(cols.saturating_sub(w)))
 }
 
-/// Elevated rounded panel card with focus-aware border & title styling.
+/// Elevated rounded panel card with focus-aware border & title styling (transparent background).
 pub fn panel_block(title: impl Into<String>, focused: bool) -> Block<'static> {
     let border_color = if focused { BORDER_FOCUS } else { BORDER };
     let title_color = if focused { ACCENT } else { TEXT };
@@ -122,10 +114,10 @@ pub fn panel_block(title: impl Into<String>, focused: bool) -> Block<'static> {
             Span::styled(title.into(), bold(title_color)),
             Span::raw(" "),
         ]))
-        .style(Style::default().bg(PANEL_BG).fg(TEXT))
+        .style(Style::default().fg(TEXT))
 }
 
-/// Subtle inner card block for grouping hero stats or sub-sections.
+/// Subtle inner card block for grouping hero stats or sub-sections (transparent background).
 pub fn card_block(title: impl Into<String>, accent: Color) -> Block<'static> {
     Block::default()
         .borders(Borders::ALL)
@@ -137,7 +129,7 @@ pub fn card_block(title: impl Into<String>, accent: Color) -> Block<'static> {
             Span::raw(" "),
         ]))
         .padding(Padding::horizontal(1))
-        .style(Style::default().bg(CARD_BG).fg(TEXT))
+        .style(Style::default().fg(TEXT))
 }
 
 /// Horizontal divider line spanning `width` columns.
@@ -166,7 +158,7 @@ pub fn render_modal(
             Span::raw(" "),
         ]))
         .padding(Padding::new(2, 2, 1, 0))
-        .style(Style::default().bg(CARD_BG).fg(TEXT));
+        .style(Style::default().fg(TEXT));
     if let Some(footer) = footer {
         block = block.title_bottom(footer.right_aligned());
     }
@@ -201,20 +193,14 @@ pub fn split_columns(area: Rect, left_pct: u16, min_dual_width: u16) -> (Rect, O
     }
 }
 
-/// Keycap badge sequence: ` Key ` Label  ` Key ` Label.
+/// Keycap badge sequence: `[Key] Label  [Key] Label` on transparent background.
 pub fn key_chips(items: &[(&str, &str)]) -> Vec<Span<'static>> {
     let mut spans = Vec::new();
     for (idx, (key, label)) in items.iter().enumerate() {
         if idx > 0 {
             spans.push(Span::raw("  "));
         }
-        spans.push(Span::styled(
-            format!(" {key} "),
-            Style::default()
-                .bg(CARD_BG)
-                .fg(ACCENT)
-                .add_modifier(Modifier::BOLD),
-        ));
+        spans.push(Span::styled(format!("[{key}]"), bold(ACCENT)));
         spans.push(Span::styled(format!(" {label}"), fg(SUBTEXT)));
     }
     spans
@@ -275,18 +261,22 @@ pub fn render_panel_toolbar(
     rest
 }
 
-pub fn loader_badge_for(
-    kind: crate::instance_summary_service::LoaderKind,
+pub fn instance_badge_for(
+    summary: &crate::instance_summary_service::InstanceSummary,
 ) -> (&'static str, Color) {
     use crate::instance_summary_service::LoaderKind;
-    match kind {
-        LoaderKind::Vanilla => (crate::localization::tr("原版"), ACCENT),
-        LoaderKind::Fabric => ("Fabric", WARN),
-        LoaderKind::Quilt => ("Quilt", PURPLE),
-        LoaderKind::Forge => ("Forge", ORANGE),
-        LoaderKind::NeoForge => ("NeoForge", ORANGE),
-        LoaderKind::OptiFine => ("OptiFine", INFO),
-        LoaderKind::ForgeOptiFine => ("Forge+OF", ORANGE),
+    let has_of = summary.optifine_version.is_some();
+    match (summary.loader, has_of) {
+        (LoaderKind::Vanilla, false) => (crate::localization::tr("原版"), ACCENT),
+        (LoaderKind::Vanilla, true) => ("原版+OF", INFO),
+        (LoaderKind::Fabric, false) => ("Fabric", WARN),
+        (LoaderKind::Fabric, true) => ("Fabric+OF", WARN),
+        (LoaderKind::Quilt, false) => ("Quilt", PURPLE),
+        (LoaderKind::Quilt, true) => ("Quilt+OF", PURPLE),
+        (LoaderKind::Forge, false) => ("Forge", ORANGE),
+        (LoaderKind::Forge, true) => ("Forge+OF", ORANGE),
+        (LoaderKind::NeoForge, false) => ("NeoForge", ORANGE),
+        (LoaderKind::NeoForge, true) => ("NeoForge+OF", ORANGE),
     }
 }
 

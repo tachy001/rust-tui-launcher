@@ -2,7 +2,7 @@ use crate::{backend::Backend, metadata::valid_id};
 use anyhow::{bail, Context, Result};
 use serde_json::Value;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InstallerKind {
     Fabric,
     Quilt,

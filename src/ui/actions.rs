@@ -424,20 +424,18 @@ impl App {
             self.language_picker = Some(pos);
             return;
         }
+        if index == 11 && scope.is_none() {
+            let pos = match self.config.download_source.as_str() {
+                "bmclapi" => 0,
+                "official" => 1,
+                _ => 2,
+            };
+            self.download_source_picker = Some(pos);
+            return;
+        }
         if quick_cycle {
             if index == 5 {
                 self.jvm_preset_picker = Some((0, scope));
-                return;
-            }
-            if index == 11 && scope.is_none() {
-                let next = if current == "official" {
-                    "bmclapi"
-                } else {
-                    "official"
-                };
-                if let Err(err) = self.save_setting(None, 11, next) {
-                    self.log(format!("{err:#}"));
-                }
                 return;
             }
             if index == 15 {
@@ -502,7 +500,13 @@ impl App {
                     return;
                 }
             };
-            let in_place = !self.config.dual_instance_mode || self.is_instance_modded(&id);
+            let in_place = !self.config.dual_instance_mode
+                || self.is_instance_modded(&id)
+                || (kind == crate::loader_catalog::InstallerKind::OptiFine
+                    && self
+                        .summaries
+                        .get(&id)
+                        .is_some_and(|s| s.optifine_version.is_some()));
             self.pending_loader_target = Some((in_place.then_some(id), in_place));
             mc
         };
@@ -1471,6 +1475,7 @@ pub(super) enum PaletteAction {
     RunDiagnostics,
     DeviceLogin,
     OpenLanguagePicker,
+    OpenDownloadSourcePicker,
     LaunchInstance(String),
     ManageInstance(String),
 }
@@ -1506,6 +1511,10 @@ impl App {
         ));
         items.push((tr("微软设备码登录").into(), PaletteAction::DeviceLogin));
         items.push((tr("切换界面语言").into(), PaletteAction::OpenLanguagePicker));
+        items.push((
+            tr("切换下载源 (BMCLAPI / 官方源)").into(),
+            PaletteAction::OpenDownloadSourcePicker,
+        ));
         for id in &self.local {
             let name = self.names.get(id).cloned().unwrap_or_else(|| id.clone());
             items.push((
@@ -1542,6 +1551,12 @@ impl App {
                 self.settings_cat = 3;
                 self.focus = PaneFocus::Right;
                 self.edit_or_toggle_setting(None, 16, false);
+            }
+            PaletteAction::OpenDownloadSourcePicker => {
+                self.switch_page(PrimaryPage::Settings);
+                self.settings_cat = 2;
+                self.focus = PaneFocus::Right;
+                self.edit_or_toggle_setting(None, 11, false);
             }
             PaletteAction::LaunchInstance(id) => self.launch_instance(id),
             PaletteAction::ManageInstance(id) => {

@@ -161,6 +161,8 @@ fn launch_mode(meta: &Value) -> Result<LaunchMode> {
             name.starts_with("net.minecraftforge:forge:")
                 || name.starts_with("net.minecraftforge:minecraftforge:")
                 || name.starts_with("net.minecraftforge:fmlloader:")
+                || name.starts_with("net.minecraftforge:fmlcore:")
+                || name.starts_with("net.minecraftforge:bootstrap:")
         });
     match main {
         "net.minecraft.client.main.Main" => Ok(LaunchMode::Standalone),
@@ -428,11 +430,54 @@ impl Backend {
                 chain: vec![parent.to_owned()],
             }
         };
+        let resolved_base = crate::version::base_mc_version(&resolved);
+        let (target_loader, _, _) =
+            crate::instance_summary_service::detect_components(&resolved.meta, &resolved_base);
+        if matches!(
+            target_loader,
+            crate::instance_summary_service::LoaderKind::Fabric
+                | crate::instance_summary_service::LoaderKind::Quilt
+                | crate::instance_summary_service::LoaderKind::NeoForge
+        ) {
+            let inst_dir = config.effective(id)?.instance_dir(id)?;
+            let mods_dir = inst_dir.join("mods");
+            fs::create_dir_all(&mods_dir)?;
+            if let Ok(entries) = fs::read_dir(&mods_dir) {
+                for entry in entries.flatten() {
+                    let fname = entry.file_name().to_string_lossy().to_ascii_lowercase();
+                    if fname.contains("optifine") && fname.ends_with(".jar") {
+                        let _ = fs::remove_file(entry.path());
+                    }
+                }
+            }
+            let dest = mods_dir.join(format!(
+                "OptiFine_{}_{}.jar",
+                info.identity.game,
+                info.identity.version()
+            ));
+            crate::storage::atomic_copy(&dest, &mut fs::File::open(path)?)?;
+            drop(download_lease);
+            if matches!(
+                target_loader,
+                crate::instance_summary_service::LoaderKind::Fabric
+                    | crate::instance_summary_service::LoaderKind::Quilt
+            ) {
+                self.log(format!(
+                    "OptiFine {} 已作为模组放入 mods/ 目录（提示：Fabric/Quilt 需配合 OptiFabric 运行）",
+                    info.identity.version()
+                ));
+            } else {
+                self.log(format!(
+                    "OptiFine {} 已放入 NeoForge mods/ 目录：{id}",
+                    info.identity.version()
+                ));
+            }
+            return Ok(id.into());
+        }
         compatibility(&resolved.meta, &info)?;
         let client = crate::version::client_jar_path(&root, &resolved.jar_id);
         let client_info =
             crate::game_java_service::JarClientVersionSource.read(&client, &self.control)?;
-        let resolved_base = crate::version::base_mc_version(&resolved);
         let base = client_info
             .version
             .as_deref()

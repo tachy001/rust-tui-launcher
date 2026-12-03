@@ -101,7 +101,7 @@ pub fn audit_instance(config: &Config, id: &str) -> Result<String> {
                 }
             }
         }
-        LoaderKind::Vanilla | LoaderKind::OptiFine if !enabled.is_empty() => {
+        LoaderKind::Vanilla if !enabled.is_empty() => {
             issues.push(format!(
                 "当前实例为原版/OptiFine，但 mods/ 中有 {} 个启用 Mod（不会加载）",
                 enabled.len()

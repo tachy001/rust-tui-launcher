@@ -6,8 +6,7 @@ use crate::{
         state::{ConfirmModal, HitTarget, ModalAction, SETTINGS},
         theme::{
             bold, centered_rect, clip_str, display_width, fg, key_chips, pad_right, render_modal,
-            row_highlight, ACCENT, CANVAS_BG, DANGER, DIM, INFO, MUTED, PANEL_BG, SUBTEXT, TEXT,
-            WARN,
+            row_highlight, ACCENT, DANGER, DIM, INFO, MUTED, SUBTEXT, TEXT, WARN,
         },
         App,
     },
@@ -353,8 +352,7 @@ pub(super) fn draw_modals(f: &mut Frame, app: &App, area: Rect) {
         let field_block = Block::default()
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
-            .border_style(fg(ACCENT))
-            .style(Style::default().bg(CANVAS_BG));
+            .border_style(fg(ACCENT));
         let field_in = field_block.inner(box_r);
         let (visible, cursor_col) = editor.visible_window(field_in.width.saturating_sub(3), false);
         f.render_widget(
@@ -611,7 +609,7 @@ pub(super) fn draw_modals(f: &mut Frame, app: &App, area: Rect) {
                     ]),
                     Line::from(vec![
                         Span::styled(format!("  {}  ", tr("代码")), fg(MUTED)),
-                        Span::styled(format!(" {} ", dc.user_code), bold(ACCENT).bg(CANVAS_BG)),
+                        Span::styled(format!("[{}]", dc.user_code), bold(ACCENT)),
                         Span::styled(format!("  ({} min)", dc.expires_in / 60), fg(MUTED)),
                     ]),
                     Line::raw(""),
@@ -691,7 +689,7 @@ pub(super) fn draw_modals(f: &mut Frame, app: &App, area: Rect) {
         f.render_widget(
             Gauge::default()
                 .ratio(ratio)
-                .gauge_style(Style::default().fg(ACCENT).bg(PANEL_BG))
+                .gauge_style(Style::default().fg(ACCENT))
                 .label(Span::styled(
                     if known {
                         format!("{:.0}%", ratio * 100.0)
@@ -826,6 +824,73 @@ pub(super) fn draw_modals(f: &mut Frame, app: &App, area: Rect) {
         );
     }
 
+    if let Some(selected) = app.download_source_picker {
+        let inner = render_modal(
+            f,
+            area,
+            (76, 13),
+            tr("选择下载源与镜像加速"),
+            INFO,
+            Some(modal_footer(&[
+                ("↑↓", tr("选择")),
+                ("Enter", tr("应用")),
+                ("Esc", tr("取消")),
+            ])),
+        );
+        let w = inner.width.saturating_sub(3) as usize;
+        let options = [
+            (
+                "⚡ BMCLAPI 国内高速镜像 [推荐]",
+                "自动加速游戏核心、加载器与 Modrinth/CurseForge (MCIM) 下载",
+                ACCENT,
+            ),
+            (
+                "🌐 Official 官方源",
+                "直连 Mojang、Maven 与模组平台官方服务器",
+                INFO,
+            ),
+            (
+                "✎ 自定义 HTTPS 镜像源…",
+                "手动输入私有或第三方兼容镜像根地址",
+                WARN,
+            ),
+        ];
+        let items: Vec<ListItem> = options
+            .iter()
+            .map(|(title, desc, color)| {
+                ListItem::new(vec![
+                    Line::styled(tr(title), bold(*color)),
+                    Line::styled(
+                        format!("  {}", clip_str(tr(desc), w.saturating_sub(2))),
+                        fg(MUTED),
+                    ),
+                ])
+            })
+            .collect();
+        let count = items.len();
+        let mut state = ListState::default().with_selected(Some(selected.min(count - 1)));
+        f.render_stateful_widget(
+            List::new(items)
+                .highlight_style(row_highlight(true))
+                .highlight_symbol("▍ "),
+            inner,
+            &mut state,
+        );
+        app.hits.borrow_mut().push((
+            inner,
+            HitTarget::ModalItem {
+                offset: state.offset(),
+                count,
+            },
+        ));
+        register_modal_footer_hits(
+            app,
+            area,
+            (76, 13),
+            &[("Esc", tr("取消"), ModalAction::CloseModal)],
+        );
+    }
+
     if let Some(selected) = app.language_picker {
         let inner = render_modal(
             f,
@@ -883,7 +948,10 @@ pub(super) fn draw_modals(f: &mut Frame, app: &App, area: Rect) {
         );
         let help_lines = vec![
             Line::styled(tr("── 全局导航与鼠标支持 ──"), bold(ACCENT)),
-            Line::styled(tr("  1 – 5 / Tab / [ ]   直接切换五个顶部主工作区"), fg(TEXT)),
+            Line::styled(
+                tr("  1 – 5 / Tab / [ ]   直接切换五个顶部主工作区 · Ctrl+P / : 打开命令面板"),
+                fg(TEXT),
+            ),
             Line::styled(
                 tr("  鼠标左键 / 滚轮     点击顶部标签、子标签、列表项与启动按钮，滚轮上下翻动"),
                 fg(TEXT),
@@ -904,19 +972,23 @@ pub(super) fn draw_modals(f: &mut Frame, app: &App, area: Rect) {
                 fg(TEXT),
             ),
             Line::styled(
-                tr("  ← →（工作台内）     在五个实例工作台子页面之间平滑切换，Esc 返回实例列表"),
+                tr("  ← →（工作台内）     在七个实例工作台子页面之间切换，Esc 返回实例列表"),
                 fg(TEXT),
             ),
             Line::styled(
-                tr("  Del / D（独立设置） 重置单项覆盖 / 重置全部实例覆盖为全局默认"),
+                tr("  组件页快捷键        Enter 安装/换版 · X 卸载当前加载器或 OptiFine（可与加载器混装）"),
                 fg(TEXT),
             ),
             Line::styled(
-                tr("  Mod 页快捷键        / 筛选 · A 导入 · B 搜索 · Z 备份列表 · C 依赖检查"),
+                tr("  Del / D（独立设置） 重置单项覆盖 / 重置全部实例覆盖为全局默认 · S 同步键位"),
                 fg(TEXT),
             ),
             Line::styled(
-                tr("  存档页快捷键        Space/P 快速进入世界 · Enter 备份 · I 导入 · Q 设为默认"),
+                tr("  Mod 页快捷键        / 筛选 · A 导入 · F/B 搜索（S 切 Modrinth/CurseForge）· Z 备份 · C 检查"),
+                fg(TEXT),
+            ),
+            Line::styled(
+                tr("  存档页快捷键        Space/P 直连 · D 数据包 · Enter 备份 · A/I 导入 · Q 设为默认"),
                 fg(TEXT),
             ),
             Line::raw(""),
@@ -1109,8 +1181,7 @@ fn draw_editor_modal(f: &mut Frame, app: &App, area: Rect, editor: &Editor) {
     let field_block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
-        .border_style(fg(ACCENT))
-        .style(Style::default().bg(CANVAS_BG));
+        .border_style(fg(ACCENT));
     let field_in = field_block.inner(box_r);
     let (visible, cursor_col) = editor.visible_window(field_in.width.saturating_sub(3), mask);
 

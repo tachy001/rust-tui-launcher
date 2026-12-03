@@ -9,8 +9,6 @@ pub enum LoaderKind {
     Quilt,
     Forge,
     NeoForge,
-    OptiFine,
-    ForgeOptiFine,
 }
 
 #[derive(Clone, Debug)]
@@ -18,6 +16,7 @@ pub struct InstanceSummary {
     pub mc_version: String,
     pub loader: LoaderKind,
     pub loader_version: Option<String>,
+    pub optifine_version: Option<String>,
     pub java_major: u64,
     pub pack_name: Option<String>,
     pub force_isolated: bool,
@@ -29,6 +28,7 @@ impl Default for InstanceSummary {
             mc_version: String::new(),
             loader: LoaderKind::Vanilla,
             loader_version: None,
+            optifine_version: None,
             java_major: 8,
             pack_name: None,
             force_isolated: false,
@@ -41,7 +41,16 @@ pub fn summarize_all(config: &Config, ids: &[String]) -> HashMap<String, Instanc
         return HashMap::new();
     };
     ids.iter()
-        .filter_map(|id| summarize(&root, id).map(|s| (id.clone(), s)))
+        .filter_map(|id| {
+            let mut summary = summarize(&root, id)?;
+            if summary.optifine_version.is_none() {
+                if let Ok(inst_dir) = config.effective(id).and_then(|c| c.instance_path(id)) {
+                    summary.optifine_version =
+                        scan_mods_optifine(&inst_dir.join("mods"), &summary.mc_version);
+                }
+            }
+            Some((id.clone(), summary))
+        })
         .collect()
 }
 
@@ -59,26 +68,124 @@ pub fn summarize(root: &std::path::Path, id: &str) -> Option<InstanceSummary> {
         .map(str::to_owned);
     let force_isolated = meta["tuiMcIsolated"].as_bool().unwrap_or(false);
 
-    let (loader, loader_version) = detect_loader(meta, &mc_version);
+    let (loader, loader_version, mut optifine_version) = detect_components(meta, &mc_version);
+    if optifine_version.is_none() {
+        optifine_version =
+            scan_mods_optifine(&root.join("versions").join(id).join("mods"), &mc_version);
+    }
 
     Some(InstanceSummary {
         mc_version,
         loader,
         loader_version,
+        optifine_version,
         java_major,
         pack_name,
         force_isolated,
     })
 }
 
-fn detect_loader(meta: &Value, mc_version: &str) -> (LoaderKind, Option<String>) {
-    let mut has_forge = None;
-    let mut has_neoforge = None;
-    let mut has_fabric = None;
-    let mut has_quilt = None;
-    let mut has_optifine = None;
+fn game_arg_after<'a>(meta: &'a Value, flag: &str) -> Option<&'a str> {
+    if let Some(args) = meta.pointer("/arguments/game").and_then(Value::as_array) {
+        let mut iter = args.iter().filter_map(Value::as_str);
+        while let Some(arg) = iter.next() {
+            if arg == flag {
+                if let Some(next) = iter.next() {
+                    if !next.starts_with('-') {
+                        return Some(next);
+                    }
+                }
+            } else if let Some(rest) = arg
+                .strip_prefix(flag)
+                .and_then(|s| s.strip_prefix('='))
+                .filter(|s| !s.is_empty())
+            {
+                return Some(rest);
+            }
+        }
+    }
+    if let Some(legacy) = meta["minecraftArguments"].as_str() {
+        let mut iter = legacy.split_whitespace();
+        while let Some(arg) = iter.next() {
+            if arg == flag {
+                if let Some(next) = iter.next() {
+                    if !next.starts_with('-') {
+                        return Some(next);
+                    }
+                }
+            } else if let Some(rest) = arg
+                .strip_prefix(flag)
+                .and_then(|s| s.strip_prefix('='))
+                .filter(|s| !s.is_empty())
+            {
+                return Some(rest);
+            }
+        }
+    }
+    None
+}
+
+fn strip_mc_from_forge_ver(ver: &str, mc_version: &str) -> String {
+    let trimmed = if !mc_version.is_empty() {
+        ver.strip_prefix(&format!("{mc_version}-")).unwrap_or(ver)
+    } else {
+        ver
+    };
+    if !mc_version.is_empty() {
+        trimmed
+            .strip_suffix(&format!("-{mc_version}"))
+            .unwrap_or(trimmed)
+            .to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+fn scan_mods_optifine(mods_dir: &std::path::Path, mc_version: &str) -> Option<String> {
+    let entries = std::fs::read_dir(mods_dir).ok()?;
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let lower = name.to_ascii_lowercase();
+        if !lower.ends_with(".jar") || !lower.contains("optifine") {
+            continue;
+        }
+        if let Ok(info) = crate::optifine_archive::OptiFineArchive::inspect(
+            &entry.path(),
+            &crate::task::TaskControl::default(),
+        ) {
+            return Some(info.identity.version());
+        }
+        let stem = name.strip_suffix(".jar").unwrap_or(&name);
+        let stripped = stem
+            .strip_prefix("Preview_")
+            .unwrap_or(stem)
+            .strip_prefix("OptiFine_")
+            .unwrap_or(stem);
+        let ver = if !mc_version.is_empty() {
+            stripped
+                .strip_prefix(&format!("{mc_version}_"))
+                .unwrap_or(stripped)
+        } else {
+            stripped
+        };
+        return Some(ver.to_owned());
+    }
+    None
+}
+
+pub fn detect_all_loaders(meta: &Value, mc_version: &str) -> Vec<(&'static str, Option<String>)> {
+    let mut quilt_ver = None;
+    let mut fabric_ver = None;
+    let mut has_neoforge_lib = false;
+    let mut neoforge_lib_ver = None;
+    let mut neoforge_fml_ver = None;
+    let mut has_forge_lib = false;
+    let mut forge_lib_ver = None;
 
     for lib in meta["libraries"].as_array().into_iter().flatten() {
+        if !crate::metadata::allowed(lib) {
+            continue;
+        }
         let Some(name) = lib["name"].as_str() else {
             continue;
         };
@@ -86,50 +193,122 @@ fn detect_loader(meta: &Value, mc_version: &str) -> (LoaderKind, Option<String>)
         if parts.len() < 3 {
             continue;
         }
-        match (parts[0], parts[1]) {
-            ("org.quiltmc", "quilt-loader") => has_quilt = Some(parts[2].to_owned()),
-            ("net.fabricmc", "fabric-loader") => has_fabric = Some(parts[2].to_owned()),
-            ("net.neoforged", "neoforge" | "forge") => has_neoforge = Some(parts[2].to_owned()),
-            ("net.minecraftforge", "forge" | "minecraftforge") => {
-                let ver = parts[2]
-                    .strip_prefix(&format!("{mc_version}-"))
-                    .unwrap_or(parts[2])
-                    .to_owned();
-                has_forge = Some(ver);
+        let (group, artifact, ver) = (parts[0], parts[1], parts[2]);
+        if group == "org.quiltmc" && artifact == "quilt-loader" {
+            quilt_ver = Some(ver.to_owned());
+        } else if group == "net.fabricmc" && artifact == "fabric-loader" {
+            fabric_ver = Some(ver.to_owned());
+        } else if group == "net.neoforged" || group.starts_with("net.neoforged.") {
+            has_neoforge_lib = true;
+            if group == "net.neoforged" && matches!(artifact, "neoforge" | "forge") {
+                neoforge_lib_ver = Some(strip_mc_from_forge_ver(ver, mc_version));
+            } else {
+                neoforge_fml_ver.get_or_insert_with(|| ver.to_owned());
             }
-            ("optifine", "OptiFine") => {
-                let ver = parts[2]
-                    .split("-tui.")
-                    .next()
-                    .unwrap_or(parts[2])
-                    .strip_prefix(&format!("{mc_version}_"))
-                    .unwrap_or(parts[2])
-                    .to_owned();
-                has_optifine = Some(ver);
+        } else if group == "net.minecraftforge"
+            && matches!(
+                artifact,
+                "forge"
+                    | "minecraftforge"
+                    | "fmlloader"
+                    | "fmlcore"
+                    | "bootstrap"
+                    | "javafmllanguage"
+            )
+        {
+            has_forge_lib = true;
+            let cleaned = strip_mc_from_forge_ver(ver, mc_version);
+            if matches!(artifact, "forge" | "minecraftforge" | "fmlloader") {
+                forge_lib_ver = Some(cleaned);
+            } else {
+                forge_lib_ver.get_or_insert(cleaned);
             }
-            _ => {}
         }
     }
 
-    if let Some(ver) = has_quilt {
-        return (LoaderKind::Quilt, Some(ver));
+    let main_class = meta["mainClass"].as_str().unwrap_or_default();
+    let fml_neo_arg = game_arg_after(meta, "--fml.neoForgeVersion");
+    let fml_forge_arg = game_arg_after(meta, "--fml.forgeVersion");
+
+    let is_neoforge = has_neoforge_lib
+        || main_class == "net.neoforged.fml.startup.Client"
+        || fml_neo_arg.is_some();
+    let is_forge = !is_neoforge
+        && (has_forge_lib
+            || main_class == "net.minecraftforge.bootstrap.ForgeBootstrap"
+            || fml_forge_arg.is_some());
+
+    let mut out = Vec::new();
+    if let Some(ver) = quilt_ver {
+        out.push(("quilt", Some(ver)));
     }
-    if let Some(ver) = has_fabric {
-        return (LoaderKind::Fabric, Some(ver));
+    if let Some(ver) = fabric_ver {
+        out.push(("fabric", Some(ver)));
     }
-    if let Some(ver) = has_neoforge {
-        return (LoaderKind::NeoForge, Some(ver));
+    if is_neoforge {
+        let ver = fml_neo_arg
+            .map(str::to_owned)
+            .or(neoforge_lib_ver)
+            .or_else(|| fml_forge_arg.map(str::to_owned))
+            .or(neoforge_fml_ver);
+        out.push(("neoforge", ver));
     }
-    if let Some(forge_ver) = has_forge {
-        if has_optifine.is_some() {
-            return (LoaderKind::ForgeOptiFine, Some(forge_ver));
+    if is_forge {
+        let ver = fml_forge_arg.map(str::to_owned).or(forge_lib_ver);
+        out.push(("forge", ver));
+    }
+    out
+}
+
+pub fn detect_components(
+    meta: &Value,
+    mc_version: &str,
+) -> (LoaderKind, Option<String>, Option<String>) {
+    let mut optifine_ver = None;
+    for lib in meta["libraries"].as_array().into_iter().flatten() {
+        if !crate::metadata::allowed(lib) {
+            continue;
         }
-        return (LoaderKind::Forge, Some(forge_ver));
+        let Some(name) = lib["name"].as_str() else {
+            continue;
+        };
+        let parts: Vec<&str> = name.split(':').collect();
+        if parts.len() < 3 {
+            continue;
+        }
+        if matches!(parts[0], "optifine" | "net.optifine") && parts[1] != "launchwrapper" {
+            let base = parts[2].split("-tui.").next().unwrap_or(parts[2]);
+            let ver = if !mc_version.is_empty() {
+                base.strip_prefix(&format!("{mc_version}_")).unwrap_or(base)
+            } else {
+                base
+            };
+            optifine_ver = Some(ver.to_owned());
+        }
     }
-    if let Some(of_ver) = has_optifine {
-        return (LoaderKind::OptiFine, Some(of_ver));
+    if optifine_ver.is_none() {
+        if let Some(raw) = meta["tuiMcOptiFineVersion"].as_str() {
+            let ver = if !mc_version.is_empty() {
+                raw.strip_prefix(&format!("{mc_version}_")).unwrap_or(raw)
+            } else {
+                raw
+            };
+            optifine_ver = Some(ver.to_owned());
+        }
     }
-    (LoaderKind::Vanilla, None)
+
+    let loaders = detect_all_loaders(meta, mc_version);
+    if let Some((kind, ver)) = loaders.into_iter().next() {
+        let loader = match kind {
+            "quilt" => LoaderKind::Quilt,
+            "fabric" => LoaderKind::Fabric,
+            "neoforge" => LoaderKind::NeoForge,
+            "forge" => LoaderKind::Forge,
+            _ => LoaderKind::Vanilla,
+        };
+        return (loader, ver, optifine_ver);
+    }
+    (LoaderKind::Vanilla, None, optifine_ver)
 }
 
 #[cfg(test)]
@@ -176,5 +355,44 @@ mod tests {
         assert_eq!(summary.java_major, 21);
         assert_eq!(summary.pack_name.as_deref(), Some("Survival"));
         assert!(summary.force_isolated);
+    }
+
+    #[test]
+    fn detects_modern_neoforge_forge_and_orthogonal_optifine() {
+        let neo_meta = json!({
+            "mainClass": "cpw.mods.bootstraplauncher.BootstrapLauncher",
+            "libraries": [{"name": "net.neoforged.fancymodloader:loader:4.0.6"}],
+            "arguments": {"game": ["--fml.neoForgeVersion", "21.1.72"]}
+        });
+        assert_eq!(
+            detect_components(&neo_meta, "1.21.1"),
+            (LoaderKind::NeoForge, Some("21.1.72".into()), None)
+        );
+
+        let forge_meta = json!({
+            "mainClass": "net.minecraftforge.bootstrap.ForgeBootstrap",
+            "libraries": [{"name": "net.minecraftforge:fmlloader:1.20.4-49.0.30"}],
+            "arguments": {"game": ["--fml.forgeVersion", "49.0.30"]}
+        });
+        assert_eq!(
+            detect_components(&forge_meta, "1.20.4"),
+            (LoaderKind::Forge, Some("49.0.30".into()), None)
+        );
+
+        let fabric_of_meta = json!({
+            "mainClass": "net.fabricmc.loader.impl.launch.knot.KnotClient",
+            "libraries": [
+                {"name": "net.fabricmc:fabric-loader:0.16.10"},
+                {"name": "optifine:OptiFine:1.20.1_HD_U_I6-tui.abc.def"}
+            ]
+        });
+        assert_eq!(
+            detect_components(&fabric_of_meta, "1.20.1"),
+            (
+                LoaderKind::Fabric,
+                Some("0.16.10".into()),
+                Some("HD_U_I6".into())
+            )
+        );
     }
 }

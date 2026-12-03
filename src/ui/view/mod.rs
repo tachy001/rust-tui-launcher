@@ -7,18 +7,17 @@ pub(in crate::ui) use play::loader_row_state;
 use super::{
     state::{HitTarget, PaneFocus, PrimaryPage, WorkbenchTab},
     theme::{
-        bold, clip_str, display_width, fg, key_chips, pill, progress_bar, row_highlight, ACCENT,
-        BAR_BG, BORDER, BORDER_SUBTLE, CANVAS_BG, CARD_BG, DANGER, DIM, INFO, MUTED, SUBTEXT, TEXT,
-        WARN,
+        bold, clip_str, display_width, divider, fg, key_chips, pill, progress_bar, row_highlight,
+        ACCENT, BADGE_FG, DANGER, DIM, INFO, MUTED, SUBTEXT, TEXT, WARN,
     },
     App,
 };
 use crate::{accounts::AccountKind, localization::tr};
 use ratatui::{
     layout::{Constraint, Layout, Rect},
-    style::{Color, Style},
+    style::Color,
     text::{Line, Span, Text},
-    widgets::{Block, BorderType, Borders, List, ListItem, ListState, Padding, Paragraph, Wrap},
+    widgets::{List, ListItem, ListState, Paragraph, Wrap},
     Frame,
 };
 use std::time::Duration;
@@ -96,10 +95,6 @@ pub(super) fn draw(f: &mut Frame, app: &App) {
     app.hits.borrow_mut().clear();
 
     let area = f.area();
-    f.render_widget(
-        Block::default().style(Style::default().bg(CANVAS_BG).fg(TEXT)),
-        area,
-    );
 
     if area.width < 48 || area.height < 16 {
         f.render_widget(
@@ -118,8 +113,8 @@ pub(super) fn draw(f: &mut Frame, app: &App) {
         height: area.height,
     };
 
-    let top_h = if outer.height >= 22 { 3 } else { 1 };
-    let dock_h = if outer.height >= 22 { 4 } else { 2 };
+    let top_h = if outer.height >= 20 { 2 } else { 1 };
+    let dock_h = if outer.height >= 20 { 3 } else { 2 };
     let [top_area, body_area, dock_area] = Layout::vertical([
         Constraint::Length(top_h),
         Constraint::Min(8),
@@ -140,17 +135,12 @@ pub(super) fn draw(f: &mut Frame, app: &App) {
 }
 
 fn draw_top_bar(f: &mut Frame, app: &App, area: Rect) {
-    let inner = if area.height >= 3 {
-        let block = Block::default()
-            .borders(Borders::ALL)
-            .border_type(BorderType::Rounded)
-            .border_style(fg(BORDER))
-            .style(Style::default().bg(BAR_BG).fg(TEXT));
-        let inner = block.inner(area);
-        f.render_widget(block, area);
-        inner
+    let inner = if area.height >= 2 {
+        let [row, rule] =
+            Layout::vertical([Constraint::Length(1), Constraint::Length(1)]).areas(area);
+        f.render_widget(Paragraph::new(divider(rule.width)), rule);
+        row
     } else {
-        f.render_widget(Block::default().style(Style::default().bg(BAR_BG)), area);
         area
     };
 
@@ -184,10 +174,10 @@ fn draw_top_bar(f: &mut Frame, app: &App, area: Rect) {
                 .push((Rect::new(x_cursor, inner.y, w, 1), HitTarget::Page(page)));
         }
         if app.page == page {
-            left_spans.push(Span::styled(tab_text, pill(CANVAS_BG, ACCENT)));
+            left_spans.push(Span::styled(tab_text, pill(BADGE_FG, ACCENT)));
         } else {
-            left_spans.push(Span::styled(format!(" {num} "), bold(ACCENT).bg(CARD_BG)));
-            left_spans.push(Span::styled(format!("{name} "), fg(SUBTEXT).bg(CARD_BG)));
+            left_spans.push(Span::styled(format!(" {num} "), bold(ACCENT)));
+            left_spans.push(Span::styled(format!("{name} "), fg(SUBTEXT)));
         }
         left_spans.push(Span::raw(" "));
         x_cursor = x_cursor.saturating_add(w + 1);
@@ -262,7 +252,7 @@ pub(super) fn render_selectable_list(
     f.render_stateful_widget(
         List::new(items)
             .highlight_style(row_highlight(spec.focused))
-            .highlight_symbol(if spec.focused { "▸ " } else { "  " }),
+            .highlight_symbol(if spec.focused { "▍ " } else { "  " }),
         spec.area,
         &mut state,
     );
@@ -278,18 +268,12 @@ pub(super) fn render_selectable_list(
 }
 
 fn draw_bottom_dock(f: &mut Frame, app: &App, area: Rect) {
-    let inner = if area.height >= 4 {
-        let block = Block::default()
-            .borders(Borders::ALL)
-            .border_type(BorderType::Rounded)
-            .border_style(fg(BORDER_SUBTLE))
-            .style(Style::default().bg(BAR_BG).fg(TEXT))
-            .padding(Padding::horizontal(1));
-        let inner = block.inner(area);
-        f.render_widget(block, area);
-        inner
+    let inner = if area.height >= 3 {
+        let [rule, rest] =
+            Layout::vertical([Constraint::Length(1), Constraint::Min(2)]).areas(area);
+        f.render_widget(Paragraph::new(divider(rule.width)), rule);
+        rest
     } else {
-        f.render_widget(Block::default().style(Style::default().bg(BAR_BG)), area);
         area
     };
 
@@ -400,36 +384,37 @@ fn context_hints(app: &App) -> Vec<(&'static str, &'static str)> {
                 ("Esc", tr("返回")),
             ],
             WorkbenchTab::Mods => vec![
-                ("Enter", tr("启停/安装")),
+                ("Space", tr("启停/安装")),
                 ("/", tr("筛选")),
-                ("I", tr("详情")),
+                ("F", tr("在线搜索")),
                 ("A", tr("导入")),
-                ("B", tr("在线搜索")),
                 ("Z", tr("备份")),
                 ("C", tr("检查")),
             ],
             WorkbenchTab::Packs => vec![
-                ("S", tr("切换资源/光影")),
-                ("Enter", tr("启停/安装")),
+                ("S", tr("资源/光影")),
+                ("Space", tr("启停")),
+                ("F", tr("搜索")),
                 ("A", tr("导入")),
-                ("B", tr("搜索")),
                 ("Z", tr("备份")),
             ],
             WorkbenchTab::Worlds => vec![
-                ("Space", tr("直连游玩")),
+                ("Space", tr("直连")),
+                ("D", tr("数据包")),
+                ("A", tr("导入")),
                 ("Enter", tr("备份")),
-                ("I", tr("导入世界")),
-                ("Q", tr("设为默认")),
+                ("Q", tr("默认")),
             ],
             WorkbenchTab::Servers => vec![
                 ("Space", tr("直连")),
+                ("S", tr("局域网")),
                 ("Enter", tr("测速")),
                 ("A", tr("添加")),
                 ("E", tr("编辑")),
-                ("Q", tr("默认")),
             ],
             WorkbenchTab::Loaders => vec![
-                ("Enter", tr("选择版本")),
+                ("Enter", tr("安装/换版")),
+                ("X", tr("卸载")),
                 ("←→", tr("子页")),
                 ("Esc", tr("返回")),
             ],

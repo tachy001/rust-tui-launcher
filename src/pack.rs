@@ -218,34 +218,20 @@ impl Backend {
         }
         let mut dependencies = serde_json::Map::new();
         dependencies.insert("minecraft".into(), json!(minecraft));
-        for lib in resolved.meta["libraries"].as_array().into_iter().flatten() {
-            let Some(name) = lib["name"].as_str() else {
-                continue;
-            };
-            let parts = name.split(':').collect::<Vec<_>>();
-            if parts.len() < 3 {
-                continue;
-            }
-            let kind = match (parts[0], parts[1]) {
-                ("net.fabricmc", "fabric-loader") => Some("fabric-loader"),
-                ("org.quiltmc", "quilt-loader") => Some("quilt-loader"),
-                ("net.minecraftforge", "forge") => Some("forge"),
-                ("net.neoforged", "neoforge" | "forge") => Some("neoforge"),
-                _ => None,
-            };
-            if let Some(kind) = kind {
-                let version = if kind == "forge" {
-                    parts[2]
-                        .strip_prefix(&format!("{minecraft}-"))
-                        .unwrap_or(parts[2])
-                } else {
-                    parts[2]
-                };
-                dependencies.insert(kind.into(), json!(version));
-            }
-        }
-        if dependencies.len() > 2 {
+        let loaders =
+            crate::instance_summary_service::detect_all_loaders(&resolved.meta, &minecraft);
+        if loaders.len() > 1 {
             bail!("实例包含多个加载器，无法生成标准 Modrinth 整合包");
+        }
+        if let Some((kind, ver)) = loaders.into_iter().next() {
+            let mrpack_key = match kind {
+                "fabric" => "fabric-loader",
+                "quilt" => "quilt-loader",
+                "forge" => "forge",
+                "neoforge" => "neoforge",
+                _ => kind,
+            };
+            dependencies.insert(mrpack_key.into(), json!(ver.unwrap_or_default()));
         }
         let game_dir = config.effective(id)?.instance_dir(id)?;
         let files = crate::instances::data_files(&game_dir, false, &self.control)?;

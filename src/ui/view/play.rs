@@ -6,9 +6,9 @@ use crate::ui::{
         INSTANCE_SETTING_INDICES, OVERVIEW_ACTIONS, SETTINGS,
     },
     theme::{
-        bold, card_block, clip_str, display_width, divider, fg, loader_badge, loader_badge_for,
-        pad_right, panel_block, pill, render_panel_toolbar, split_columns, ACCENT, CANVAS_BG,
-        CARD_BG, DANGER, DIM, INFO, MUTED, ORANGE, SUBTEXT, TEXT, WARN,
+        bold, card_block, clip_str, display_width, divider, fg, instance_badge_for, loader_badge,
+        pad_right, panel_block, pill, render_panel_toolbar, split_columns, ACCENT, BADGE_FG,
+        DANGER, DIM, INFO, MUTED, ORANGE, SUBTEXT, TEXT, WARN,
     },
     App,
 };
@@ -51,6 +51,12 @@ pub(super) fn format_setting_row(
             (format!("◉ {}", tr("已开启")), ACCENT)
         } else {
             (format!("○ {}", tr("已关闭")), MUTED)
+        }
+    } else if idx == 11 {
+        match value {
+            "bmclapi" => (format!("⚡ {}", tr("BMCLAPI 高速镜像")), ACCENT),
+            "official" => (format!("🌐 {}", tr("Official 官方源")), INFO),
+            other => (other.to_owned(), WARN),
         }
     } else if value.is_empty() {
         (tr("（未设置）").to_owned(), DIM)
@@ -147,9 +153,9 @@ fn draw_instance_list_pane(f: &mut Frame, app: &App, area: Rect, focused: bool) 
         cat_spans.push(Span::styled(
             label,
             if active {
-                bold(CANVAS_BG).bg(ACCENT)
+                bold(BADGE_FG).bg(ACCENT)
             } else {
-                fg(SUBTEXT).bg(CARD_BG)
+                fg(SUBTEXT)
             },
         ));
         if idx + 1 < InstanceCategoryView::ALL.len() {
@@ -161,12 +167,12 @@ fn draw_instance_list_pane(f: &mut Frame, app: &App, area: Rect, focused: bool) 
 
     let filter_left = if app.instance_query.is_empty() {
         Line::from(vec![
-            Span::styled(" / ", bold(ACCENT).bg(CARD_BG)),
-            Span::styled(format!(" {} ", tr("搜索")), fg(MUTED)),
-            Span::styled(" P ", bold(ACCENT).bg(CARD_BG)),
-            Span::styled(format!(" {} ", tr("置顶")), fg(MUTED)),
-            Span::styled(" S ", bold(ACCENT).bg(CARD_BG)),
-            Span::styled(format!(" {} ", tr(app.instance_sort.label())), fg(INFO)),
+            Span::styled("[/]", bold(ACCENT)),
+            Span::styled(format!(" {}  ", tr("搜索")), fg(MUTED)),
+            Span::styled("[P]", bold(ACCENT)),
+            Span::styled(format!(" {}  ", tr("置顶")), fg(MUTED)),
+            Span::styled("[S]", bold(ACCENT)),
+            Span::styled(format!(" {}", tr(app.instance_sort.label())), fg(INFO)),
         ])
     } else {
         Line::from(vec![
@@ -230,7 +236,7 @@ fn draw_instance_list_pane(f: &mut Frame, app: &App, area: Rect, focused: bool) 
                 let (loader, l_color) = app
                     .summaries
                     .get(id)
-                    .map(|s| loader_badge_for(s.loader))
+                    .map(instance_badge_for)
                     .unwrap_or_else(|| loader_badge(id));
                 let badge = format!("[{loader}]");
                 let is_pinned = app.instance_metas.get(id).is_some_and(|m| m.pinned);
@@ -412,19 +418,23 @@ fn draw_instance_hero_card(f: &mut Frame, app: &App, id: &str, area: Rect) {
     let name = instance_display(app, id);
     let summary = app.summaries.get(id);
     let (loader, l_color) = summary
-        .map(|s| loader_badge_for(s.loader))
+        .map(instance_badge_for)
         .unwrap_or_else(|| loader_badge(id));
+    let of_suffix = summary
+        .and_then(|s| s.optifine_version.as_deref())
+        .map(|v| format!(" + OF {v}"))
+        .unwrap_or_default();
     let loader_detail = match summary.and_then(|s| s.loader_version.as_deref()) {
         Some(ver) => format!(
-            "{loader} {ver} (MC {})",
+            "{loader} {ver}{of_suffix} (MC {})",
             summary.map_or("", |s| &s.mc_version)
         ),
         None => match summary
             .map(|s| s.mc_version.as_str())
             .filter(|v| !v.is_empty())
         {
-            Some(mc) => format!("{loader} · {mc}"),
-            None => loader.to_owned(),
+            Some(mc) => format!("{loader}{of_suffix} · {mc}"),
+            None => format!("{loader}{of_suffix}"),
         },
     };
     let (acc_name, acc_kind, _) = app.accounts.active_summary(&app.config.username);
@@ -454,7 +464,7 @@ fn draw_instance_hero_card(f: &mut Frame, app: &App, id: &str, area: Rect) {
         let btn_rect = Rect::new(inner.x + inner.width - btn_w, inner.y, btn_w, 1);
         app.hits.borrow_mut().push((btn_rect, HitTarget::LaunchNow));
         f.render_widget(
-            Paragraph::new(Line::styled(btn_label, pill(CANVAS_BG, ACCENT)).right_aligned()),
+            Paragraph::new(Line::styled(btn_label, pill(BADGE_FG, ACCENT)).right_aligned()),
             row0,
         );
     }
@@ -546,9 +556,9 @@ fn draw_workbench_subtabs(f: &mut Frame, app: &App, area: Rect) {
         }
         let active = app.wb_tab == tab;
         let style = if active && app.focus == PaneFocus::Right {
-            pill(CANVAS_BG, ACCENT)
+            pill(BADGE_FG, ACCENT)
         } else if active {
-            bold(ACCENT).bg(CARD_BG)
+            bold(ACCENT)
         } else {
             fg(MUTED)
         };
@@ -569,7 +579,7 @@ fn draw_wb_overview(f: &mut Frame, app: &App, area: Rect, focused: bool) {
         .map(|(idx, (icon, title, desc))| {
             let title_color = match idx {
                 0 => ACCENT,
-                10 => DANGER,
+                11 => DANGER,
                 _ => TEXT,
             };
             let left = format!("{icon} {}", tr(title));
@@ -1136,7 +1146,7 @@ fn draw_wb_worlds(f: &mut Frame, app: &App, area: Rect, focused: bool) {
             fg(SUBTEXT),
         ),
         Some(Line::styled(
-            tr("Space 直连 · Enter 备份 · D 数据包 · F2 改名 · T 复制 · G 目录 · I 导入 · Del 移除"),
+            tr("Space 直连 · D 数据包 · Enter 备份 · A 导入"),
             fg(ACCENT),
         )),
     );
@@ -1308,6 +1318,12 @@ pub(in crate::ui) fn loader_row_state(
     let Some(s) = summary else {
         return (None, None);
     };
+    if kind == InstallerKind::OptiFine {
+        if dual_mode && s.loader == LoaderKind::Vanilla && s.optifine_version.is_none() {
+            return (None, None);
+        }
+        return (s.optifine_version.clone(), None);
+    }
     if dual_mode && s.loader == LoaderKind::Vanilla {
         return (None, None);
     }
@@ -1321,14 +1337,7 @@ pub(in crate::ui) fn loader_row_state(
         (LoaderKind::NeoForge, InstallerKind::NeoForge) => (ver, None),
         (LoaderKind::NeoForge, _) => (None, Some("NeoForge")),
         (LoaderKind::Forge, InstallerKind::Forge) => (ver, None),
-        (LoaderKind::Forge, InstallerKind::OptiFine) => (None, None),
         (LoaderKind::Forge, _) => (None, Some("Forge")),
-        (LoaderKind::OptiFine, InstallerKind::OptiFine) => (ver, None),
-        (LoaderKind::OptiFine, InstallerKind::Forge) => (None, None),
-        (LoaderKind::OptiFine, _) => (None, Some("OptiFine")),
-        (LoaderKind::ForgeOptiFine, InstallerKind::Forge) => (ver, None),
-        (LoaderKind::ForgeOptiFine, InstallerKind::OptiFine) => (Some("已混装".into()), None),
-        (LoaderKind::ForgeOptiFine, _) => (None, Some("Forge")),
     }
 }
 

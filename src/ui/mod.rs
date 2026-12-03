@@ -154,6 +154,7 @@ pub(in crate::ui) struct App {
     pub jvm_preset_picker: Option<(usize, Option<String>)>,
     pub command_palette: Option<(Editor, usize)>,
     pub language_picker: Option<usize>,
+    pub download_source_picker: Option<usize>,
     pub confirm: Option<ConfirmModal>,
     pub help: bool,
     pub help_scroll: u16,
@@ -276,6 +277,7 @@ impl App {
             jvm_preset_picker: None,
             command_palette: None,
             language_picker: None,
+            download_source_picker: None,
             confirm: None,
             help: false,
             help_scroll: 0,
@@ -1296,5 +1298,25 @@ mod tests {
         assert!(text.contains("Aikar"));
         app.key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
         assert!(app.jvm_preset_picker.is_none());
+
+        // 6. Transparent background invariant (Color::Reset on canvas/panels)
+        let frame = terminal.draw(|f| draw(f, &app)).unwrap();
+        assert_eq!(
+            frame.buffer.cell((0, 0)).unwrap().bg,
+            ratatui::style::Color::Reset
+        );
+
+        // 7. Download Source Picker modal
+        app.switch_page(PrimaryPage::Settings);
+        app.settings_cat = 2;
+        app.focus = PaneFocus::Right;
+        app.settings_field_sel = 0; // index 11: 下载源
+        app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(app.download_source_picker.is_some());
+        let frame = terminal.draw(|f| draw(f, &app)).unwrap();
+        let text: String = frame.buffer.content.iter().map(|c| c.symbol()).collect();
+        assert!(text.contains("BMCLAPI"));
+        app.key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(app.download_source_picker.is_none());
     }
 }

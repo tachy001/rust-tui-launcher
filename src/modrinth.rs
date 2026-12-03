@@ -98,28 +98,13 @@ pub fn target(config: &Config, id: &str) -> Result<Target> {
     if minecraft.is_empty() {
         bail!("实例版本链为空");
     }
-    let mut loaders = HashSet::new();
-    for lib in resolved.meta["libraries"].as_array().into_iter().flatten() {
-        if let Some(name) = lib["name"].as_str() {
-            if name.starts_with("org.quiltmc:quilt-loader:") {
-                loaders.insert("quilt");
-            } else if name.starts_with("net.fabricmc:fabric-loader:") {
-                loaders.insert("fabric");
-            } else if name.starts_with("net.neoforged:neoforge:")
-                || name.starts_with("net.neoforged:forge:")
-            {
-                loaders.insert("neoforge");
-            } else if name.starts_with("net.minecraftforge:forge:") {
-                loaders.insert("forge");
-            }
-        }
-    }
+    let loaders = crate::instance_summary_service::detect_all_loaders(&resolved.meta, &minecraft);
     if loaders.len() != 1 {
         bail!("在线 Mod 下载需要明确的加载器实例，请先安装 Fabric / Quilt / Forge / NeoForge");
     }
     Ok(Target {
         minecraft,
-        loader: loaders.into_iter().next().unwrap().into(),
+        loader: loaders.into_iter().next().unwrap().0.into(),
     })
 }
 pub(crate) fn identifier(id: &str) -> Result<()> {

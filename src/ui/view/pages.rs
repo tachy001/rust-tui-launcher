@@ -13,8 +13,8 @@ use crate::{
         },
         theme::{
             bold, card_block, clip_str, display_width, fg, pad_right, panel_block, progress_bar,
-            render_panel_toolbar, split_columns, ACCENT, CARD_BG, DANGER, DIM, INFO, MUTED,
-            SUBTEXT, TEXT, WARN,
+            render_panel_toolbar, split_columns, ACCENT, DANGER, DIM, INFO, MUTED, SUBTEXT, TEXT,
+            WARN,
         },
         App,
     },
@@ -50,8 +50,8 @@ pub(super) fn draw_downloads(f: &mut Frame, app: &App, area: Rect) {
     };
     let toolbar_left = Line::from(vec![
         Span::styled(
-            format!(" {snap_label} "),
-            bold(if app.snapshots { WARN } else { ACCENT }).bg(CARD_BG),
+            format!("[{snap_label}]"),
+            bold(if app.snapshots { WARN } else { ACCENT }),
         ),
         Span::raw("  "),
         if app.remote_query.is_empty() {

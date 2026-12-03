@@ -374,6 +374,50 @@ impl App {
             return false;
         }
 
+        if let Some(selected) = self.download_source_picker {
+            let count = 3;
+            match key.code {
+                KeyCode::Up | KeyCode::Char('k') => {
+                    self.download_source_picker = Some((selected + count - 1) % count);
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    self.download_source_picker = Some((selected + 1) % count);
+                }
+                KeyCode::Home => self.download_source_picker = Some(0),
+                KeyCode::End => self.download_source_picker = Some(count - 1),
+                KeyCode::Esc | KeyCode::Char('q') => self.download_source_picker = None,
+                KeyCode::Enter | KeyCode::Char(' ') => {
+                    self.download_source_picker = None;
+                    match selected {
+                        0 => {
+                            if let Err(err) = self.save_setting(None, 11, "bmclapi") {
+                                self.log(format!("{err:#}"));
+                            }
+                        }
+                        1 => {
+                            if let Err(err) = self.save_setting(None, 11, "official") {
+                                self.log(format!("{err:#}"));
+                            }
+                        }
+                        _ => {
+                            let initial = if matches!(
+                                self.config.download_source.as_str(),
+                                "bmclapi" | "official"
+                            ) {
+                                "https://".to_owned()
+                            } else {
+                                self.config.download_source.clone()
+                            };
+                            self.editor_instance = None;
+                            self.editor = Some(Editor::new(EditKind::GlobalSetting(11), initial));
+                        }
+                    }
+                }
+                _ => {}
+            }
+            return false;
+        }
+
         if let Some(selected) = self.language_picker {
             let count = crate::localization::UiLanguage::ALL.len() + 1;
             match key.code {
@@ -940,11 +984,7 @@ impl App {
 
         // Right Pane: Instance Workbench
         match key.code {
-            KeyCode::Right if self.wb_tab == WorkbenchTab::Mods => {
-                self.wb_tab = self.wb_tab.next();
-                return;
-            }
-            KeyCode::Right | KeyCode::Char('l') if self.wb_tab != WorkbenchTab::Mods => {
+            KeyCode::Right => {
                 self.wb_tab = self.wb_tab.next();
                 return;
             }
@@ -1058,17 +1098,6 @@ impl App {
                             }
                         }
                     }
-                    KeyCode::Char('s') if self.task.is_none() => {
-                        self.work(super::state::WorkKind::Other, |b| {
-                            let found = crate::lan_share_service::scan_lan_worlds(1200)?;
-                            let count = found.len();
-                            let _ = b.tx.send(Message::LanWorlds(found));
-                            Ok(tformat!(
-                                "局域网扫描完成，发现 {count} 个房间",
-                                count = count
-                            ))
-                        });
-                    }
                     _ => {}
                 }
             }
@@ -1125,7 +1154,7 @@ impl App {
                             &self.config.game_dir,
                         ));
                     }
-                    KeyCode::Char('b') if self.task.is_none() => {
+                    KeyCode::Char('b') | KeyCode::Char('f') if self.task.is_none() => {
                         self.editor = Some(Editor::new(EditKind::ModQuery, self.mod_query.clone()));
                     }
                     KeyCode::Char('s') if self.mod_search.is_some() && self.task.is_none() => {
@@ -1224,17 +1253,6 @@ impl App {
                     {
                         self.show_selected_mod_info();
                     }
-                    KeyCode::Char('s') if self.task.is_none() => {
-                        self.work(super::state::WorkKind::Other, |b| {
-                            let found = crate::lan_share_service::scan_lan_worlds(1200)?;
-                            let count = found.len();
-                            let _ = b.tx.send(Message::LanWorlds(found));
-                            Ok(tformat!(
-                                "局域网扫描完成，发现 {count} 个房间",
-                                count = count
-                            ))
-                        });
-                    }
                     _ => {}
                 }
             }
@@ -1295,9 +1313,12 @@ impl App {
                         }
                     }
                     KeyCode::Char('a') if self.task.is_none() => {
-                        self.editor = Some(Editor::new(EditKind::ImportContentPack, String::new()));
+                        self.file_picker = Some(super::file_picker::FilePickerModal::open(
+                            super::file_picker::FilePickPurpose::ImportContentPack,
+                            &self.config.game_dir,
+                        ));
                     }
-                    KeyCode::Char('b') if self.task.is_none() => {
+                    KeyCode::Char('b') | KeyCode::Char('f') if self.task.is_none() => {
                         self.editor = Some(Editor::new(
                             EditKind::ContentPackQuery,
                             self.pack_query.clone(),
@@ -1350,17 +1371,6 @@ impl App {
                         } else {
                             self.focus = PaneFocus::Left;
                         }
-                    }
-                    KeyCode::Char('s') if self.task.is_none() => {
-                        self.work(super::state::WorkKind::Other, |b| {
-                            let found = crate::lan_share_service::scan_lan_worlds(1200)?;
-                            let count = found.len();
-                            let _ = b.tx.send(Message::LanWorlds(found));
-                            Ok(tformat!(
-                                "局域网扫描完成，发现 {count} 个房间",
-                                count = count
-                            ))
-                        });
                     }
                     _ => {}
                 }
@@ -1469,7 +1479,7 @@ impl App {
                             ));
                         }
                     }
-                    KeyCode::Char('i') if self.task.is_none() => {
+                    KeyCode::Char('i') | KeyCode::Char('a') if self.task.is_none() => {
                         self.file_picker = Some(super::file_picker::FilePickerModal::open(
                             super::file_picker::FilePickPurpose::ImportWorldZip,
                             &self.config.game_dir,
@@ -1664,10 +1674,17 @@ impl App {
                     },
                     KeyCode::Char('x') | KeyCode::Delete if self.task.is_none() => {
                         if let Some(id) = self.active_instance() {
-                            let res = crate::loader_mutation_service::remove_loader_in_place(
-                                &self.config,
-                                &id,
-                            );
+                            let res = if self.wb_loader_sel == 4 {
+                                crate::loader_mutation_service::remove_optifine_in_place(
+                                    &self.config,
+                                    &id,
+                                )
+                            } else {
+                                crate::loader_mutation_service::remove_loader_in_place(
+                                    &self.config,
+                                    &id,
+                                )
+                            };
                             self.report(res);
                             self.refresh_local_instances();
                             self.sync_managed_data();
@@ -1919,6 +1936,7 @@ impl App {
 
     pub(super) fn has_active_modal(&self) -> bool {
         self.language_picker.is_some()
+            || self.download_source_picker.is_some()
             || self.command_palette.is_some()
             || self.jvm_preset_picker.is_some()
             || self.java_picker.is_some()
@@ -2122,6 +2140,12 @@ impl App {
                 let _ = self.key(event::KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
             } else {
                 self.language_picker = Some(idx);
+            }
+        } else if let Some(sel) = self.download_source_picker {
+            if sel == idx {
+                let _ = self.key(event::KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+            } else {
+                self.download_source_picker = Some(idx);
             }
         } else if let Some((sel, _)) = &mut self.jvm_preset_picker {
             if *sel == idx {

@@ -71,40 +71,106 @@ pub fn build_base_backed_profile(
     Ok(overlay)
 }
 
-/// Strip mod-loader libraries and mainClass override from an instance JSON, reverting to its base Minecraft profile.
-pub fn remove_loader_in_place(config: &Config, id: &str) -> Result<String> {
+/// Strip OptiFine libraries/tweaker arguments or mods/OptiFine*.jar from an instance without removing its Mod Loader.
+pub fn remove_optifine_in_place(config: &Config, id: &str) -> Result<String> {
     valid_id(id)?;
     let root = config.root()?;
     let _lease = crate::instance_service::InstanceMutation::begin(&root, id)?;
-    let json_path = root.join("versions").join(id).join(format!("{id}.json"));
-    let bytes = fs::read(&json_path).context("读取实例配置文件失败")?;
-    let mut profile: Value = serde_json::from_slice(&bytes).context("实例配置文件格式错误")?;
-    let backup = root
-        .join("versions")
-        .join(id)
-        .join(format!("{id}.json.loader-bak"));
-    atomic_write(&backup, &bytes)?;
+    let mut removed_any = false;
 
-    let resolved = crate::version::resolve(&root, id)?;
-    let mut has_forge = false;
-    let mut has_optifine = false;
-    for lib in resolved.meta["libraries"].as_array().into_iter().flatten() {
-        if let Some(name) = lib["name"].as_str() {
-            if name.starts_with("net.minecraftforge:") {
-                has_forge = true;
-            } else if name.starts_with("optifine:") {
-                has_optifine = true;
+    if let Ok(inst_dir) = config.effective(id).and_then(|c| c.instance_dir(id)) {
+        let mods_dir = inst_dir.join("mods");
+        if let Ok(entries) = fs::read_dir(&mods_dir) {
+            let to_remove: Vec<String> = entries
+                .flatten()
+                .filter_map(|e| {
+                    let name = e.file_name().to_string_lossy().into_owned();
+                    let lower = name.to_ascii_lowercase();
+                    if lower.contains("optifine")
+                        && (lower.ends_with(".jar") || lower.ends_with(".jar.disabled"))
+                    {
+                        Some(name)
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            for fname in to_remove {
+                if crate::mods::remove(config, id, &fname).is_ok() {
+                    removed_any = true;
+                }
             }
         }
     }
 
-    if has_forge && has_optifine {
-        if let Some(libs) = profile["libraries"].as_array_mut() {
-            libs.retain(|lib| {
-                !lib["name"]
+    let json_path = root.join("versions").join(id).join(format!("{id}.json"));
+    let bytes = fs::read(&json_path).context("读取实例配置文件失败")?;
+    let mut profile: Value = serde_json::from_slice(&bytes).context("实例配置文件格式错误")?;
+    let resolved = crate::version::resolve(&root, id)?;
+    let mc_version = crate::version::base_mc_version(&resolved);
+    let (loader, _, optifine_ver) =
+        crate::instance_summary_service::detect_components(&resolved.meta, &mc_version);
+
+    let has_profile_of = optifine_ver.is_some()
+        || profile
+            .get("tuiMcOptiFineVersion")
+            .is_some_and(|v| !v.is_null())
+        || profile["libraries"].as_array().is_some_and(|libs| {
+            libs.iter().any(|l| {
+                l["name"]
                     .as_str()
                     .unwrap_or_default()
                     .starts_with("optifine:")
+            })
+        });
+
+    if has_profile_of {
+        let backup = root
+            .join("versions")
+            .join(id)
+            .join(format!("{id}.json.optifine-bak"));
+        atomic_write(&backup, &bytes)?;
+
+        if loader == crate::instance_summary_service::LoaderKind::Vanilla {
+            if let Some(base_mc) = profile["tuiMcBase"].as_str().map(str::to_owned) {
+                let mut clean = json!({
+                    "id": id,
+                    "tuiMcBase": base_mc,
+                });
+                if profile["tuiMcIsolated"] == true {
+                    clean["tuiMcIsolated"] = json!(true);
+                }
+                if profile.get("tuiMcPack").is_some_and(|v| !v.is_null()) {
+                    clean["tuiMcPack"] = profile["tuiMcPack"].clone();
+                }
+                atomic_write(&json_path, &serde_json::to_vec_pretty(&clean)?)?;
+                return Ok("已卸载 OptiFine 并还原为纯净原版".into());
+            }
+            if let Some(inherits) = profile["inheritsFrom"].as_str().map(str::to_owned) {
+                let parent_path =
+                    if crate::base_store_service::base_json_path(&root, &inherits).is_file() {
+                        crate::base_store_service::base_json_path(&root, &inherits)
+                    } else {
+                        root.join("versions")
+                            .join(&inherits)
+                            .join(format!("{inherits}.json"))
+                    };
+                if let Ok(parent_bytes) = fs::read(&parent_path) {
+                    if let Ok(parent) = serde_json::from_slice::<Value>(&parent_bytes) {
+                        profile["mainClass"] = parent["mainClass"].clone();
+                    }
+                }
+            }
+        }
+
+        if let Some(libs) = profile["libraries"].as_array_mut() {
+            libs.retain(|lib| {
+                let name = lib["name"].as_str().unwrap_or_default();
+                !name.starts_with("optifine:")
+                    && !name.starts_with("net.optifine:")
+                    && !name.starts_with("tui.mc:optifine-discovery:")
+                    && !(loader == crate::instance_summary_service::LoaderKind::Vanilla
+                        && name.starts_with("net.minecraft:launchwrapper:"))
             });
         }
         if let Some(game_args) = profile
@@ -122,16 +188,59 @@ pub fn remove_loader_in_place(config: &Config, id: &str) -> Result<String> {
                     skip_next = true;
                     continue;
                 }
-                if arg.as_str() == Some("optifine.OptiFineForgeTweaker") {
+                if arg.as_str().is_some_and(|s| s.starts_with("optifine.")) {
                     continue;
                 }
                 filtered.push(arg);
             }
             *game_args = filtered;
         }
+        if let Some(jvm_args) = profile
+            .pointer_mut("/arguments/jvm")
+            .and_then(Value::as_array_mut)
+        {
+            jvm_args.retain(|arg| {
+                !arg.as_str()
+                    .unwrap_or_default()
+                    .starts_with("-Dtui.optifine.jar=")
+            });
+        }
+        if let Some(obj) = profile.as_object_mut() {
+            obj.remove("tuiMcOptiFineVersion");
+        }
         atomic_write(&json_path, &serde_json::to_vec_pretty(&profile)?)?;
-        return Ok("已从当前 Forge 实例卸载 OptiFine".into());
+        removed_any = true;
     }
+
+    if !removed_any {
+        bail!("当前实例未安装 OptiFine");
+    }
+    Ok("已从当前实例卸载 OptiFine".into())
+}
+
+/// Strip mod-loader libraries and mainClass override from an instance JSON, reverting to its base Minecraft profile.
+pub fn remove_loader_in_place(config: &Config, id: &str) -> Result<String> {
+    valid_id(id)?;
+    let root = config.root()?;
+    let resolved = crate::version::resolve(&root, id)?;
+    let mc_version = crate::version::base_mc_version(&resolved);
+    let (loader, _, optifine_ver) =
+        crate::instance_summary_service::detect_components(&resolved.meta, &mc_version);
+    if loader == crate::instance_summary_service::LoaderKind::Vanilla {
+        if optifine_ver.is_some() {
+            return remove_optifine_in_place(config, id);
+        }
+        bail!("当前实例没有附加模组加载器，无需卸载");
+    }
+    let _lease = crate::instance_service::InstanceMutation::begin(&root, id)?;
+    let json_path = root.join("versions").join(id).join(format!("{id}.json"));
+    let bytes = fs::read(&json_path).context("读取实例配置文件失败")?;
+    let mut profile: Value = serde_json::from_slice(&bytes).context("实例配置文件格式错误")?;
+    let backup = root
+        .join("versions")
+        .join(id)
+        .join(format!("{id}.json.loader-bak"));
+    atomic_write(&backup, &bytes)?;
 
     if let Some(base_mc) = profile["tuiMcBase"].as_str().map(str::to_owned) {
         let mut clean = json!({
