@@ -257,6 +257,61 @@ const ENTRIES: &[ModTranslation] = &[
     },
 ];
 
+pub fn prefixed_mod_filename(
+    enabled: bool,
+    project_hint: &str,
+    title_hint: &str,
+    raw_filename: &str,
+) -> String {
+    if !enabled
+        || raw_filename.starts_with('[')
+        || raw_filename.starts_with('【')
+        || !raw_filename.is_ascii()
+    {
+        return raw_filename.to_owned();
+    }
+    let stem = raw_filename.strip_suffix(".jar").unwrap_or(raw_filename);
+    let first_tok = stem.split(['-', '_', '+', '.']).next().unwrap_or("");
+    let two_tok = {
+        let mut parts = stem.split('-');
+        match (parts.next(), parts.next()) {
+            (Some(a), Some(b)) if !a.is_empty() && !b.is_empty() => format!("{a}-{b}"),
+            _ => String::new(),
+        }
+    };
+    let zh = zh_label_for_mod(project_hint, title_hint)
+        .or_else(|| zh_label_for_mod(first_tok, ""))
+        .or_else(|| {
+            if two_tok.is_empty() {
+                None
+            } else {
+                zh_label_for_mod(&two_tok, "")
+            }
+        });
+    let Some(zh) = zh.filter(|label| !label.is_ascii()) else {
+        return raw_filename.to_owned();
+    };
+    let sanitized: String = zh
+        .chars()
+        .filter(|c| {
+            !c.is_control()
+                && !matches!(
+                    c,
+                    '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' | '[' | ']'
+                )
+        })
+        .collect();
+    if sanitized.is_empty() {
+        return raw_filename.to_owned();
+    }
+    let candidate = format!("[{sanitized}] {raw_filename}");
+    if candidate.len() <= 170 && crate::metadata::valid_id(&candidate).is_ok() {
+        candidate
+    } else {
+        raw_filename.to_owned()
+    }
+}
+
 pub fn zh_label_for_mod(id: &str, slug_or_name: &str) -> Option<&'static str> {
     let id_l = id.to_ascii_lowercase();
     let slug_l = slug_or_name.to_ascii_lowercase();
@@ -298,5 +353,17 @@ mod tests {
         assert_eq!(rewrite_search_query("机械动力"), "create");
         assert_eq!(rewrite_search_query("小地图"), "xaero minimap");
         assert_eq!(rewrite_search_query("sodium"), "sodium");
+        assert_eq!(
+            prefixed_mod_filename(true, "sodium", "Sodium", "sodium-fabric-0.6.0.jar"),
+            "[钠] sodium-fabric-0.6.0.jar"
+        );
+        assert_eq!(
+            prefixed_mod_filename(false, "sodium", "Sodium", "sodium-fabric-0.6.0.jar"),
+            "sodium-fabric-0.6.0.jar"
+        );
+        assert_eq!(
+            prefixed_mod_filename(true, "fabric-api", "Fabric API", "fabric-api-0.100.0.jar"),
+            "fabric-api-0.100.0.jar"
+        );
     }
 }

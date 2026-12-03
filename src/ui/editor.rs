@@ -14,7 +14,6 @@ pub(super) enum EditKind {
     ImportPackId,
     NameInstance,
     CloneInstance,
-    ExportPack,
     CurseKey,
     ModQuery,
     BackupWorld,
@@ -38,6 +37,12 @@ pub(super) enum EditKind {
     YggPassword,
     RenameWorld,
     CloneWorld,
+    InstanceDescription,
+    GameDirAlias(usize),
+    DatapackQuery,
+    ExportWizardField(usize),
+    ImportLauncherConfig,
+    ExportLauncherConfig,
 }
 
 pub(super) struct Editor {

@@ -828,7 +828,7 @@ pub(super) fn draw_modals(f: &mut Frame, app: &App, area: Rect) {
         let inner = render_modal(
             f,
             area,
-            (76, 13),
+            (78, 15),
             tr("选择下载源与镜像加速"),
             INFO,
             Some(modal_footer(&[
@@ -840,14 +840,19 @@ pub(super) fn draw_modals(f: &mut Frame, app: &App, area: Rect) {
         let w = inner.width.saturating_sub(3) as usize;
         let options = [
             (
-                "⚡ BMCLAPI 国内高速镜像 [推荐]",
-                "自动加速游戏核心、加载器与 Modrinth/CurseForge (MCIM) 下载",
+                "🌟 Auto 智能自动回退 [推荐]",
+                "优先走国内镜像加速，新快照/缺失文件自动回退官方源",
                 ACCENT,
+            ),
+            (
+                "⚡ BMCLAPI 国内高速镜像",
+                "覆盖游戏核心、加载器与 Modrinth/CurseForge (MCIM) 镜像",
+                INFO,
             ),
             (
                 "🌐 Official 官方源",
                 "直连 Mojang、Maven 与模组平台官方服务器",
-                INFO,
+                SUBTEXT,
             ),
             (
                 "✎ 自定义 HTTPS 镜像源…",
@@ -886,7 +891,154 @@ pub(super) fn draw_modals(f: &mut Frame, app: &App, area: Rect) {
         register_modal_footer_hits(
             app,
             area,
-            (76, 13),
+            (78, 15),
+            &[("Esc", tr("取消"), ModalAction::CloseModal)],
+        );
+    }
+
+    if let Some(selected) = app.game_dir_picker {
+        let dirs = app.config.effective_game_dirs();
+        let inner = render_modal(
+            f,
+            area,
+            (82, 18),
+            tr("多游戏目录书签 (.minecraft)"),
+            INFO,
+            Some(modal_footer(&[
+                ("Enter", tr("切换")),
+                ("A", tr("浏览添加")),
+                ("C", tr("手输路径")),
+                ("F2", tr("改名")),
+                ("Del", tr("移除")),
+                ("Esc", tr("关闭")),
+            ])),
+        );
+        let w = inner.width.saturating_sub(3) as usize;
+        let items: Vec<ListItem> = dirs
+            .iter()
+            .map(|bm| {
+                let active = bm.path == app.config.game_dir;
+                let badge = if active { "● [当前] " } else { "○ " };
+                ListItem::new(vec![
+                    Line::from(vec![
+                        Span::styled(badge, bold(if active { ACCENT } else { DIM })),
+                        Span::styled(bm.label.clone(), bold(TEXT)),
+                    ]),
+                    Line::styled(
+                        format!(
+                            "  {}",
+                            clip_str(&bm.path.display().to_string(), w.saturating_sub(2))
+                        ),
+                        fg(MUTED),
+                    ),
+                ])
+            })
+            .collect();
+        let count = items.len();
+        let mut state =
+            ListState::default().with_selected((count > 0).then_some(selected.min(count - 1)));
+        f.render_stateful_widget(
+            List::new(items)
+                .highlight_style(row_highlight(true))
+                .highlight_symbol("▍ "),
+            inner,
+            &mut state,
+        );
+        app.hits.borrow_mut().push((
+            inner,
+            HitTarget::ModalItem {
+                offset: state.offset(),
+                count,
+            },
+        ));
+        register_modal_footer_hits(
+            app,
+            area,
+            (82, 18),
+            &[("Esc", tr("关闭"), ModalAction::CloseModal)],
+        );
+    }
+
+    if let Some(wizard) = &app.export_wizard {
+        let inner = render_modal(
+            f,
+            area,
+            (80, 17),
+            tformat!("导出整合包向导 · {}", wizard.instance_id),
+            ACCENT,
+            Some(modal_footer(&[
+                ("↑↓", tr("选择")),
+                ("Space/Enter", tr("编辑或切换")),
+                ("Esc", tr("取消")),
+            ])),
+        );
+        let opts = &wizard.options;
+        let check = |v: bool| if v { "[✓]" } else { "[ ]" };
+        let rows = [
+            format!("整合包名称：{}", opts.pack_name),
+            format!("整合包版本：{}", opts.version_id),
+            format!("输出路径：  {}", wizard.output_path),
+            format!(
+                "{} 模组与核心配置 (mods/ · config/ · defaultconfigs/)",
+                check(opts.include_mods_and_config)
+            ),
+            format!(
+                "{} 魔改脚本与数据包 (kubejs/ · scripts/ · patchouli_books/)",
+                check(opts.include_scripts_and_datapacks)
+            ),
+            format!(
+                "{} 资源包与光影包 (resourcepacks/ · shaderpacks/)",
+                check(opts.include_resource_and_shaders)
+            ),
+            format!(
+                "{} 游戏与画质键位设置 (options.txt · optionsof.txt)",
+                check(opts.include_game_options)
+            ),
+            format!(
+                "{} 已禁用的模组 (*.jar.disabled)",
+                check(opts.include_disabled_mods)
+            ),
+            format!(
+                "{} 小地图数据与服务器列表 (xaero/ · journeymap/ · servers.dat)",
+                check(opts.include_minimaps_and_servers)
+            ),
+            "▸ 立即开始导出 (.mrpack)".to_owned(),
+        ];
+        let w = inner.width.saturating_sub(3) as usize;
+        let items: Vec<ListItem> = rows
+            .iter()
+            .enumerate()
+            .map(|(i, text)| {
+                let style = if i == 9 {
+                    bold(ACCENT)
+                } else if i <= 2 {
+                    bold(INFO)
+                } else {
+                    fg(TEXT)
+                };
+                ListItem::new(Line::styled(clip_str(text, w), style))
+            })
+            .collect();
+        let count = items.len();
+        let mut state = ListState::default().with_selected(Some(wizard.selected.min(count - 1)));
+        f.render_stateful_widget(
+            List::new(items)
+                .highlight_style(row_highlight(true))
+                .highlight_symbol("▍ "),
+            inner,
+            &mut state,
+        );
+        app.hits.borrow_mut().push((
+            inner,
+            HitTarget::ModalItem {
+                offset: state.offset(),
+                count,
+            },
+        ));
+        register_modal_footer_hits(
+            app,
+            area,
+            (80, 17),
             &[("Esc", tr("取消"), ModalAction::CloseModal)],
         );
     }
@@ -1071,10 +1223,6 @@ fn draw_editor_modal(f: &mut Frame, app: &App, area: Rect, editor: &Editor) {
             tr("复制为新实例").into(),
             tr("输入新实例目录 ID（完整复制配置、Mod 与存档）").into(),
         ),
-        EditKind::ExportPack => (
-            tr("导出 Modrinth 整合包").into(),
-            tr("输入输出 .mrpack 文件路径（不含存档与凭证）").into(),
-        ),
         EditKind::CurseKey => (
             tr("配置 CurseForge API 密钥").into(),
             tr("密钥将加密存入系统安全凭据存储").into(),
@@ -1157,6 +1305,38 @@ fn draw_editor_modal(f: &mut Frame, app: &App, area: Rect, editor: &Editor) {
         EditKind::CloneWorld => (
             tr("复制存档").into(),
             tr("输入复制后的新存档目录名称").into(),
+        ),
+        EditKind::InstanceDescription => (
+            tr("编辑实例备注").into(),
+            tr("输入自定义备注说明（最多 160 字，留空清除）").into(),
+        ),
+        EditKind::GameDirAlias(_) => (
+            tr("修改目录别名").into(),
+            tr("为当前 .minecraft 游戏目录书签设置易记名称").into(),
+        ),
+        EditKind::DatapackQuery => (
+            tr("在线搜索数据包").into(),
+            tr("输入关键词搜索兼容当前版本的数据包（支持中文）").into(),
+        ),
+        EditKind::ExportWizardField(0) => (
+            tr("编辑整合包名称").into(),
+            tr("输入显示在整合包中的名称").into(),
+        ),
+        EditKind::ExportWizardField(1) => (
+            tr("编辑整合包版本").into(),
+            tr("输入版本号，如 1.0.0").into(),
+        ),
+        EditKind::ExportWizardField(_) => (
+            tr("编辑导出路径").into(),
+            tr("输入输出 .mrpack 文件路径").into(),
+        ),
+        EditKind::ExportLauncherConfig => (
+            tr("导出启动器全局设置").into(),
+            tr("输入备份 JSON 输出路径").into(),
+        ),
+        EditKind::ImportLauncherConfig => (
+            tr("导入启动器全局设置").into(),
+            tr("输入要恢复的 launcher.json 备份路径").into(),
         ),
     };
 

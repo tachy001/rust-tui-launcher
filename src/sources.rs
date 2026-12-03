@@ -1,7 +1,7 @@
 use anyhow::{bail, Result};
 
 pub fn validate(source: &str) -> Result<()> {
-    if matches!(source, "official" | "bmclapi") {
+    if matches!(source, "official" | "bmclapi" | "auto") {
         return Ok(());
     }
     let url = reqwest::Url::parse(source)?;
@@ -20,7 +20,7 @@ pub fn urls(original: &str, source: &str) -> Vec<String> {
     if source == "official" {
         return vec![original.into()];
     }
-    let base = if source == "bmclapi" {
+    let base = if matches!(source, "bmclapi" | "auto") {
         "https://bmclapi2.bangbang93.com"
     } else {
         source
@@ -90,7 +90,7 @@ pub fn mod_api_candidates(original: &str, source: &str) -> Vec<String> {
             .map(|rest| format!("https://mod.mcimirror.top{rest}"))
     };
     match mirror {
-        Some(m) if source == "bmclapi" => vec![m, original.into()],
+        Some(m) if matches!(source, "bmclapi" | "auto") => vec![m, original.into()],
         Some(m) => vec![original.into(), m],
         None => vec![original.into()],
     }

@@ -518,6 +518,90 @@ impl Backend {
         serde_json::from_value(self.get_json(url.as_str())?).context("Modrinth 搜索响应格式错误")
     }
 
+    pub fn search_datapacks(
+        &self,
+        config: &Config,
+        instance_id: &str,
+        query: &str,
+        offset: u64,
+    ) -> Result<SearchResult> {
+        let root = config.root()?;
+        let resolved = version::resolve(&root, instance_id)?;
+        let mc = version::base_mc_version(&resolved);
+        let rewritten = crate::mod_translations::rewrite_search_query(query);
+        let facets = json!([["project_type:datapack"], [format!("versions:{mc}")]]);
+        let mut url = reqwest::Url::parse(&format!("{API}/search"))?;
+        url.query_pairs_mut()
+            .append_pair("query", &rewritten)
+            .append_pair("facets", &facets.to_string())
+            .append_pair("limit", "20")
+            .append_pair("offset", &offset.to_string());
+        serde_json::from_value(self.get_json(url.as_str())?)
+            .context("Modrinth 数据包搜索响应格式错误")
+    }
+
+    pub fn install_online_datapack(
+        &self,
+        config: &Config,
+        instance_id: &str,
+        world_name: &str,
+        project: &str,
+    ) -> Result<String> {
+        valid_id(world_name)?;
+        let root = config.root()?;
+        let resolved = version::resolve(&root, instance_id)?;
+        let mc = version::base_mc_version(&resolved);
+        let dp_dir = config
+            .effective(instance_id)?
+            .instance_dir(instance_id)?
+            .join("saves")
+            .join(world_name)
+            .join("datapacks");
+        if project.starts_with("cf:") {
+            return crate::curseforge_search_service::install_cf_archive_to_dir(
+                self,
+                &config.download_source,
+                project,
+                &mc,
+                &dp_dir,
+            );
+        }
+        crate::modrinth::identifier(project)?;
+        let mut url = reqwest::Url::parse(&format!("{API}/project/{project}/version"))?;
+        url.query_pairs_mut()
+            .append_pair("game_versions", &json!([mc]).to_string())
+            .append_pair("include_changelog", "false");
+        let mut versions: Vec<ModVersion> = serde_json::from_value(self.get_json(url.as_str())?)?;
+        versions.retain(|v| v.game_versions.contains(&mc));
+        versions.sort_by(|a, b| {
+            version_rank(&a.version_type)
+                .cmp(&version_rank(&b.version_type))
+                .then_with(|| b.date_published.cmp(&a.date_published))
+        });
+        let chosen = versions
+            .into_iter()
+            .next()
+            .context("该项目没有适用于当前 Minecraft 版本的数据包")?;
+        let file = chosen
+            .files
+            .iter()
+            .find(|f| f.primary)
+            .or_else(|| chosen.files.first())
+            .context("数据包版本缺少可下载文件")?;
+        let dest = safe_path(&dp_dir, &file.filename)?;
+        fs::create_dir_all(&dp_dir)?;
+        let sha1 = file.hashes.get("sha1").cloned();
+        self.downloader().fetch(&Download {
+            url: file.url.clone(),
+            dest,
+            sha1,
+            size: Some(file.size),
+            alternatives: vec![],
+        })?;
+        self.log(format!("已安装数据包：{}", file.filename));
+        Ok(file.filename.clone())
+    }
+
     pub fn install_content_pack(
         &self,
         config: &Config,

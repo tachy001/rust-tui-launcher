@@ -222,6 +222,58 @@ pub fn removed(config: &Config, id: &str) -> Result<Vec<RemovedMod>> {
     Ok(result)
 }
 
+pub fn set_enabled_batch(
+    config: &Config,
+    id: &str,
+    filenames: &[String],
+    target_enabled: bool,
+) -> Result<usize> {
+    let mut changed = 0usize;
+    for name in filenames {
+        let is_enabled = !name.to_ascii_lowercase().ends_with(".disabled");
+        if is_enabled != target_enabled && toggle(config, id, name).is_ok() {
+            changed += 1;
+        }
+    }
+    Ok(changed)
+}
+
+pub fn remove_batch(config: &Config, id: &str, filenames: &[String]) -> Result<usize> {
+    let mut removed_count = 0usize;
+    for name in filenames {
+        if remove(config, id, name).is_ok() {
+            removed_count += 1;
+        }
+    }
+    Ok(removed_count)
+}
+
+pub fn remove_matching_addon(config: &Config, id: &str, kind: &str) -> Result<String> {
+    let entries = list(config, id)?;
+    let matches: Vec<String> = entries
+        .into_iter()
+        .filter(|e| {
+            let lower = e.filename.to_ascii_lowercase();
+            match kind {
+                "fabric-api" => {
+                    lower.contains("fabric-api")
+                        || lower.contains("fabric_api")
+                        || lower.contains("quilted_fabric_api")
+                        || lower.contains("qfapi")
+                }
+                "optifabric" => lower.contains("optifabric"),
+                _ => false,
+            }
+        })
+        .map(|e| e.filename)
+        .collect();
+    if matches.is_empty() {
+        bail!("当前实例未安装该组件");
+    }
+    let count = remove_batch(config, id, &matches)?;
+    Ok(format!("已移出 {count} 个组件文件到备份"))
+}
+
 pub fn restore(config: &Config, id: &str, token: &str) -> Result<String> {
     let _session = crate::local_mod_service::ModMutationSession::begin(config, id)?;
     crate::metadata::valid_id(token)?;

@@ -12,12 +12,37 @@ use std::{
     io::{Read, Write},
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicU64, AtomicUsize, Ordering},
         mpsc::Sender,
-        Mutex,
+        Mutex, OnceLock,
     },
     thread,
 };
+
+pub(crate) static GLOBAL_SPEED_LIMIT_BPS: AtomicU64 = AtomicU64::new(0);
+
+fn throttle_download(bytes: usize, control: &TaskControl) -> Result<()> {
+    let limit = GLOBAL_SPEED_LIMIT_BPS.load(Ordering::Relaxed);
+    if limit == 0 || bytes == 0 {
+        return Ok(());
+    }
+    static WINDOW: OnceLock<Mutex<std::time::Instant>> = OnceLock::new();
+    let mutex = WINDOW.get_or_init(|| Mutex::new(std::time::Instant::now()));
+    let wait_dur = {
+        let mut guard = mutex.lock().unwrap();
+        let now = std::time::Instant::now();
+        if now > *guard {
+            *guard = now;
+        }
+        let step = std::time::Duration::from_secs_f64((bytes as f64) / (limit as f64));
+        *guard += step;
+        guard.saturating_duration_since(now)
+    };
+    if !wait_dur.is_zero() {
+        control.wait(wait_dur)?;
+    }
+    Ok(())
+}
 
 #[derive(Clone, Debug)]
 pub struct Download {
@@ -367,6 +392,7 @@ impl Downloader {
             position = extent.accept(n)?;
             file.write_all(&buffer[..n])?;
             meter.update(job, position, entry.size.or(expected_len), n as u64);
+            throttle_download(n, &self.control)?;
         }
         extent.finish()?;
         file.sync_all()?;

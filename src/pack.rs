@@ -203,8 +203,84 @@ pub(crate) fn file_destination(root: &Path, path: &str, id: &str) -> Result<Path
     }
     Ok(path)
 }
+#[derive(Clone, Debug)]
+pub struct ExportOptions {
+    pub pack_name: String,
+    pub version_id: String,
+    pub include_mods_and_config: bool,
+    pub include_scripts_and_datapacks: bool,
+    pub include_resource_and_shaders: bool,
+    pub include_game_options: bool,
+    pub include_disabled_mods: bool,
+    pub include_minimaps_and_servers: bool,
+}
+
+impl ExportOptions {
+    pub fn default_for(name: String) -> Self {
+        Self {
+            pack_name: name,
+            version_id: "1.0.0".into(),
+            include_mods_and_config: true,
+            include_scripts_and_datapacks: true,
+            include_resource_and_shaders: true,
+            include_game_options: true,
+            include_disabled_mods: false,
+            include_minimaps_and_servers: false,
+        }
+    }
+
+    pub(crate) fn allows_relative(&self, relative: &str) -> bool {
+        let norm = relative.replace('\\', "/");
+        if norm.starts_with("mods/")
+            || norm.starts_with("config/")
+            || norm.starts_with("defaultconfigs/")
+        {
+            if norm.ends_with(".disabled") || norm.ends_with(".old") {
+                return self.include_disabled_mods && self.include_mods_and_config;
+            }
+            return self.include_mods_and_config;
+        }
+        if norm.starts_with("scripts/")
+            || norm.starts_with("kubejs/")
+            || norm.starts_with("patchouli_books/")
+            || norm.starts_with("fancymenu/")
+        {
+            return self.include_scripts_and_datapacks;
+        }
+        if norm.starts_with("resourcepacks/") || norm.starts_with("shaderpacks/") {
+            return self.include_resource_and_shaders;
+        }
+        if matches!(
+            norm.as_str(),
+            "options.txt" | "optionsof.txt" | "optionsshaders.txt" | "icon.png"
+        ) {
+            return self.include_game_options;
+        }
+        if norm.starts_with("journeymap/")
+            || norm.starts_with("xaero/")
+            || matches!(norm.as_str(), "servers.dat" | "servers.dat_old")
+        {
+            return self.include_minimaps_and_servers;
+        }
+        true
+    }
+}
+
 impl Backend {
     pub fn export_pack(&self, config: &Config, id: &str, output: &Path) -> Result<()> {
+        let name = crate::instances::names(config)
+            .remove(id)
+            .unwrap_or_else(|| id.into());
+        self.export_pack_with_options(config, id, output, &ExportOptions::default_for(name))
+    }
+
+    pub fn export_pack_with_options(
+        &self,
+        config: &Config,
+        id: &str,
+        output: &Path,
+        export_opts: &ExportOptions,
+    ) -> Result<()> {
         valid_id(id)?;
         self.control.check()?;
         if output.exists() {
@@ -234,7 +310,10 @@ impl Backend {
             dependencies.insert(mrpack_key.into(), json!(ver.unwrap_or_default()));
         }
         let game_dir = config.effective(id)?.instance_dir(id)?;
-        let files = crate::instances::data_files(&game_dir, false, &self.control)?;
+        let files: Vec<_> = crate::instances::data_files(&game_dir, false, &self.control)?
+            .into_iter()
+            .filter(|(_, rel)| export_opts.allows_relative(rel))
+            .collect();
         let mut total_size = 0u64;
         for (source, _) in &files {
             let size = fs::metadata(source)?.len();
@@ -243,10 +322,19 @@ impl Backend {
                 bail!("导出内容超过整合包导入的大小上限");
             }
         }
-        let name = crate::instances::names(config)
-            .remove(id)
-            .unwrap_or_else(|| id.into());
-        let index = json!({"formatVersion":1,"game":"minecraft","versionId":"1.0.0","name":name,"dependencies":dependencies,"files":[]});
+        let name = if export_opts.pack_name.trim().is_empty() {
+            crate::instances::names(config)
+                .remove(id)
+                .unwrap_or_else(|| id.into())
+        } else {
+            export_opts.pack_name.trim().to_owned()
+        };
+        let version_id = if export_opts.version_id.trim().is_empty() {
+            "1.0.0".to_owned()
+        } else {
+            export_opts.version_id.trim().to_owned()
+        };
+        let index = json!({"formatVersion":1,"game":"minecraft","versionId":version_id,"name":name,"dependencies":dependencies,"files":[]});
         let parent = output
             .parent()
             .filter(|p| !p.as_os_str().is_empty())

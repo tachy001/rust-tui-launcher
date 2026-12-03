@@ -402,7 +402,7 @@ fn draw_settings_categories(f: &mut Frame, app: &App, area: Rect, focused: bool)
         SETTING_GROUPS[3].len(),
         SETTINGS.len(),
         app.trash.len(),
-        5,
+        7,
     ];
 
     let items: Vec<ListItem> = SETTINGS_CATEGORIES
@@ -539,6 +539,20 @@ fn draw_settings_detail(f: &mut Frame, app: &App, area: Rect, focused: bool) {
                     fg(MUTED),
                 ),
             ]),
+            ListItem::new(vec![
+                Line::styled(format!("↓ {}", tr("导出启动器全局设置")), bold(ACCENT)),
+                Line::styled(
+                    format!("  {}", tr("将当前 launcher.json 配置导出为独立备份文件")),
+                    fg(MUTED),
+                ),
+            ]),
+            ListItem::new(vec![
+                Line::styled(format!("↑ {}", tr("导入启动器全局设置")), bold(INFO)),
+                Line::styled(
+                    format!("  {}", tr("从备份 JSON 恢复全局设置并立即校验生效")),
+                    fg(MUTED),
+                ),
+            ]),
         ];
         render_selectable_list(
             f,
@@ -569,7 +583,16 @@ fn draw_settings_detail(f: &mut Frame, app: &App, area: Rect, focused: bool) {
         Some(Line::styled(tr("V 检测 Java"), fg(INFO))),
     );
 
-    let w = body.width.saturating_sub(3) as usize;
+    let list_body = if app.settings_cat == 0 && body.height >= 12 {
+        let [list_r, mem_r] =
+            Layout::vertical([Constraint::Min(6), Constraint::Length(3)]).areas(body);
+        draw_physical_memory_bar(f, mem_r, u64::from(app.config.memory_mb));
+        list_r
+    } else {
+        body
+    };
+
+    let w = list_body.width.saturating_sub(3) as usize;
     let items: Vec<ListItem> = indices
         .iter()
         .map(|&idx| {
@@ -582,7 +605,7 @@ fn draw_settings_detail(f: &mut Frame, app: &App, area: Rect, focused: bool) {
         f,
         app,
         SelectList {
-            area: body,
+            area: list_body,
             pane: PaneFocus::Right,
             selected: app.settings_field_sel,
             row_height: 1,
@@ -590,6 +613,59 @@ fn draw_settings_detail(f: &mut Frame, app: &App, area: Rect, focused: bool) {
             empty: &[],
         },
         items,
+    );
+}
+
+fn draw_physical_memory_bar(f: &mut Frame, area: Rect, game_mb: u64) {
+    let Some((total_mb, avail_mb)) = crate::memory_allocation_service::system_memory_summary_mb()
+    else {
+        return;
+    };
+    if total_mb == 0 || area.width < 20 {
+        return;
+    }
+    let used_mb = total_mb.saturating_sub(avail_mb);
+    let game_shown = game_mb.min(avail_mb);
+    let free_mb = avail_mb.saturating_sub(game_shown);
+    let bar_w = (area.width.saturating_sub(4) as usize).max(10);
+    let used_w = ((used_mb * bar_w as u64) / total_mb) as usize;
+    let game_w = ((game_shown * bar_w as u64) / total_mb).max(u64::from(game_shown > 0)) as usize;
+    let used_w = used_w.min(bar_w);
+    let game_w = game_w.min(bar_w.saturating_sub(used_w));
+    let free_w = bar_w.saturating_sub(used_w + game_w);
+
+    let bar_line = Line::from(vec![
+        Span::raw("  "),
+        Span::styled("█".repeat(used_w), fg(INFO)),
+        Span::styled("█".repeat(game_w), fg(ACCENT)),
+        Span::styled("─".repeat(free_w), fg(DIM)),
+    ]);
+    let label_line = Line::from(vec![
+        Span::raw("  "),
+        Span::styled(
+            format!("● 系统已用 {:.1}G  ", used_mb as f64 / 1024.0),
+            fg(INFO),
+        ),
+        Span::styled(
+            format!("● 游戏分配 {:.1}G  ", game_shown as f64 / 1024.0),
+            fg(ACCENT),
+        ),
+        Span::styled(
+            format!(
+                "○ 剩余 {:.1}G / {:.1}G",
+                free_mb as f64 / 1024.0,
+                total_mb as f64 / 1024.0
+            ),
+            fg(MUTED),
+        ),
+    ]);
+    f.render_widget(
+        Paragraph::new(vec![
+            crate::ui::theme::divider(area.width),
+            bar_line,
+            label_line,
+        ]),
+        area,
     );
 }
 

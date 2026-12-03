@@ -277,9 +277,50 @@ pub(super) struct CrashReportModal {
     pub scroll: u16,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ModStatusFilter {
+    All,
+    Enabled,
+    Disabled,
+}
+
+impl ModStatusFilter {
+    pub fn next(self) -> Self {
+        match self {
+            Self::All => Self::Enabled,
+            Self::Enabled => Self::Disabled,
+            Self::Disabled => Self::All,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::All => "全部",
+            Self::Enabled => "已启用",
+            Self::Disabled => "已禁用",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum WbLoaderRow {
+    LocalOptiFine,
+    MinecraftCore,
+    Installer(crate::loader_catalog::InstallerKind),
+    FabricApi,
+    OptiFabric,
+}
+
+pub(super) struct ExportWizardState {
+    pub instance_id: String,
+    pub output_path: String,
+    pub options: crate::pack::ExportOptions,
+    pub selected: usize,
+}
+
 // ── Static Definitions ─────────────────────────────────────────────────────
 
-pub(super) const OVERVIEW_ACTIONS: [(&str, &str, &str); 12] = [
+pub(super) const OVERVIEW_ACTIONS: [(&str, &str, &str); 15] = [
     (
         "▸",
         "启动游戏",
@@ -306,11 +347,16 @@ pub(super) const OVERVIEW_ACTIONS: [(&str, &str, &str); 12] = [
         "修改名称",
         "设置自定义显示名称，底层版本 ID 与继承保持稳定",
     ),
+    (
+        "✎",
+        "编辑备注",
+        "为当前实例添加自定义备注说明（显示在概览卡片）",
+    ),
     ("+", "复制实例", "将实例配置、Mod 与存档完整克隆为新实例"),
     (
         "→",
         "导出整合包",
-        "打包导出为 Modrinth .mrpack（不含存档与凭证）",
+        "打开导出向导，自定义名称版本与打包内容生成 .mrpack",
     ),
     (
         "▸",
@@ -323,9 +369,19 @@ pub(super) const OVERVIEW_ACTIONS: [(&str, &str, &str); 12] = [
         "在系统文件管理器中打开当前实例的运行目录（快捷键 G）",
     ),
     (
+        "▣",
+        "打开截图目录",
+        "快速打开当前实例的 screenshots 截图文件夹",
+    ),
+    (
         "↓",
         "导出诊断包",
         "打包脱敏后的诊断摘要、实例配置与最近日志为 .zip",
+    ),
+    (
+        "◌",
+        "隐藏 / 恢复显示",
+        "在实例列表中隐藏冷门实例（列表按 Shift+H 可随时查看）",
     ),
     (
         "×",
@@ -426,7 +482,7 @@ pub(super) const SETTINGS_CATEGORIES: [(&str, &str); 7] = [
         "通用与语言",
         "界面多语言切换、默认离线名称、游戏根目录与应用 ID",
     ),
-    ("全部设置", "在同一列表中浏览与修改所有 25 项启动器全局参数"),
+    ("全部设置", "在同一列表中浏览与修改所有 28 项启动器全局参数"),
     ("实例回收站", "查看已移除的游戏实例并原位恢复或彻底删除"),
     (
         "缓存与诊断",
@@ -435,16 +491,16 @@ pub(super) const SETTINGS_CATEGORIES: [(&str, &str); 7] = [
 ];
 
 pub(super) const SETTING_GROUPS: [&[usize]; 4] = [
-    &[19, 2, 20, 4, 21, 8, 9, 13, 14, 17, 15],
+    &[19, 2, 20, 4, 25, 21, 8, 9, 13, 14, 17, 15],
     &[1, 18, 5, 6, 22, 23, 24],
-    &[11, 7, 12],
+    &[11, 7, 26, 12, 27],
     &[16, 0, 3, 10],
 ];
 
 pub(super) const INSTANCE_SETTING_INDICES: [usize; 17] =
     [1, 19, 2, 20, 4, 8, 9, 13, 14, 17, 15, 5, 6, 18, 22, 23, 24];
 
-pub(super) const SETTINGS: [&str; 25] = [
+pub(super) const SETTINGS: [&str; 28] = [
     "离线用户名",
     "Java 路径（auto 自动匹配）",
     "最大内存 / MB",
@@ -470,6 +526,9 @@ pub(super) const SETTINGS: [&str; 25] = [
     "启动前执行命令（如前置脚本，留空禁用）",
     "包装启动命令（如 gamemoderun / mangohud，留空禁用）",
     "退出后执行命令（如后置备份脚本，留空禁用）",
+    "隔离策略（follow 跟随开关 / smart 仅Mod与快照 / all 全部 / off 关闭）",
+    "下载限速 / KB/s（0 不限速）",
+    "下载 Mod 译名前缀（auto 中文界面开启 / true / false）",
 ];
 
 pub(super) fn move_cursor(cursor: &mut usize, count: usize, code: KeyCode) -> bool {

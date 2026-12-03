@@ -17,6 +17,8 @@ pub struct InstanceSummary {
     pub loader: LoaderKind,
     pub loader_version: Option<String>,
     pub optifine_version: Option<String>,
+    pub fabric_api_version: Option<String>,
+    pub optifabric_version: Option<String>,
     pub java_major: u64,
     pub pack_name: Option<String>,
     pub force_isolated: bool,
@@ -29,6 +31,8 @@ impl Default for InstanceSummary {
             loader: LoaderKind::Vanilla,
             loader_version: None,
             optifine_version: None,
+            fabric_api_version: None,
+            optifabric_version: None,
             java_major: 8,
             pack_name: None,
             force_isolated: false,
@@ -43,10 +47,19 @@ pub fn summarize_all(config: &Config, ids: &[String]) -> HashMap<String, Instanc
     ids.iter()
         .filter_map(|id| {
             let mut summary = summarize(&root, id)?;
-            if summary.optifine_version.is_none() {
-                if let Ok(inst_dir) = config.effective(id).and_then(|c| c.instance_path(id)) {
-                    summary.optifine_version =
-                        scan_mods_optifine(&inst_dir.join("mods"), &summary.mc_version);
+            if let Ok(inst_dir) = config.effective(id).and_then(|c| c.instance_path(id)) {
+                let mods_dir = inst_dir.join("mods");
+                if summary.optifine_version.is_none() {
+                    summary.optifine_version = scan_mods_optifine(&mods_dir, &summary.mc_version);
+                }
+                if summary.fabric_api_version.is_none() || summary.optifabric_version.is_none() {
+                    let (fapi, ofab) = scan_mods_addons(&mods_dir);
+                    if summary.fabric_api_version.is_none() {
+                        summary.fabric_api_version = fapi;
+                    }
+                    if summary.optifabric_version.is_none() {
+                        summary.optifabric_version = ofab;
+                    }
                 }
             }
             Some((id.clone(), summary))
@@ -69,16 +82,19 @@ pub fn summarize(root: &std::path::Path, id: &str) -> Option<InstanceSummary> {
     let force_isolated = meta["tuiMcIsolated"].as_bool().unwrap_or(false);
 
     let (loader, loader_version, mut optifine_version) = detect_components(meta, &mc_version);
+    let mods_dir = root.join("versions").join(id).join("mods");
     if optifine_version.is_none() {
-        optifine_version =
-            scan_mods_optifine(&root.join("versions").join(id).join("mods"), &mc_version);
+        optifine_version = scan_mods_optifine(&mods_dir, &mc_version);
     }
+    let (fabric_api_version, optifabric_version) = scan_mods_addons(&mods_dir);
 
     Some(InstanceSummary {
         mc_version,
         loader,
         loader_version,
         optifine_version,
+        fabric_api_version,
+        optifabric_version,
         java_major,
         pack_name,
         force_isolated,
@@ -171,6 +187,51 @@ fn scan_mods_optifine(mods_dir: &std::path::Path, mc_version: &str) -> Option<St
         return Some(ver.to_owned());
     }
     None
+}
+
+pub(crate) fn scan_mods_addons(mods_dir: &std::path::Path) -> (Option<String>, Option<String>) {
+    let mut fabric_api = None;
+    let mut optifabric = None;
+    let Ok(entries) = std::fs::read_dir(mods_dir) else {
+        return (None, None);
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let lower = name.to_ascii_lowercase();
+        if !lower.ends_with(".jar") {
+            continue;
+        }
+        let is_fapi = lower.contains("fabric-api")
+            || lower.contains("fabric_api")
+            || lower.contains("quilted_fabric_api")
+            || lower.contains("qfapi");
+        let is_ofab = lower.contains("optifabric");
+        if !is_fapi && !is_ofab {
+            continue;
+        }
+        let ver = crate::mod_metadata_service::inspect(&entry.path())
+            .map(|m| m.version)
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| {
+                name.strip_suffix(".jar")
+                    .unwrap_or(&name)
+                    .split('-')
+                    .skip(1)
+                    .collect::<Vec<_>>()
+                    .join("-")
+            });
+        let ver = if ver.is_empty() {
+            "已安装".to_owned()
+        } else {
+            ver
+        };
+        if is_fapi && fabric_api.is_none() {
+            fabric_api = Some(ver);
+        } else if is_ofab && optifabric.is_none() {
+            optifabric = Some(ver);
+        }
+    }
+    (fabric_api, optifabric)
 }
 
 pub fn detect_all_loaders(meta: &Value, mc_version: &str) -> Vec<(&'static str, Option<String>)> {

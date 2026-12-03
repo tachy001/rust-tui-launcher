@@ -54,9 +54,29 @@ pub(super) fn format_setting_row(
         }
     } else if idx == 11 {
         match value {
-            "bmclapi" => (format!("⚡ {}", tr("BMCLAPI 高速镜像")), ACCENT),
-            "official" => (format!("🌐 {}", tr("Official 官方源")), INFO),
+            "auto" => (format!("🌟 {}", tr("Auto 智能自动回退")), ACCENT),
+            "bmclapi" => (format!("⚡ {}", tr("BMCLAPI 高速镜像")), INFO),
+            "official" => (format!("🌐 {}", tr("Official 官方源")), SUBTEXT),
             other => (other.to_owned(), WARN),
+        }
+    } else if idx == 25 {
+        match value {
+            "smart" => (tr("仅隔离 Mod / 整合包 / 快照").into(), ACCENT),
+            "all" => (tr("隔离全部实例").into(), INFO),
+            "off" => (tr("关闭全局隔离").into(), WARN),
+            _ => (tr("跟随「版本隔离」开关").into(), SUBTEXT),
+        }
+    } else if idx == 26 {
+        if value == "0" || value.is_empty() {
+            (tr("不限速").into(), SUBTEXT)
+        } else {
+            (format!("{value} KB/s"), WARN)
+        }
+    } else if idx == 27 {
+        match value {
+            "true" => (tr("总是添加 [中文译名] 前缀").into(), ACCENT),
+            "false" => (tr("保持原始文件名").into(), MUTED),
+            _ => (tr("中文界面下自动添加").into(), INFO),
         }
     } else if value.is_empty() {
         (tr("（未设置）").to_owned(), DIM)
@@ -424,6 +444,13 @@ fn draw_instance_hero_card(f: &mut Frame, app: &App, id: &str, area: Rect) {
         .and_then(|s| s.optifine_version.as_deref())
         .map(|v| format!(" + OF {v}"))
         .unwrap_or_default();
+    let desc_suffix = app
+        .instance_metas
+        .get(id)
+        .map(|m| m.description.as_str())
+        .filter(|d| !d.is_empty())
+        .map(|d| format!(" · {d}"))
+        .unwrap_or_default();
     let loader_detail = match summary.and_then(|s| s.loader_version.as_deref()) {
         Some(ver) => format!(
             "{loader} {ver}{of_suffix} (MC {})",
@@ -474,6 +501,9 @@ fn draw_instance_hero_card(f: &mut Frame, app: &App, id: &str, area: Rect) {
     )];
     if name != id {
         title_spans.push(Span::styled(format!("  ({id})"), fg(MUTED)));
+    }
+    if !desc_suffix.is_empty() {
+        title_spans.push(Span::styled(clip_str(&desc_suffix, 28), fg(SUBTEXT)));
     }
     f.render_widget(Paragraph::new(Line::from(title_spans)), row0);
 
@@ -577,10 +607,12 @@ fn draw_wb_overview(f: &mut Frame, app: &App, area: Rect, focused: bool) {
         .iter()
         .enumerate()
         .map(|(idx, (icon, title, desc))| {
-            let title_color = match idx {
-                0 => ACCENT,
-                11 => DANGER,
-                _ => TEXT,
+            let title_color = if idx == 0 {
+                ACCENT
+            } else if idx + 1 == OVERVIEW_ACTIONS.len() {
+                DANGER
+            } else {
+                TEXT
             };
             let left = format!("{icon} {}", tr(title));
             let left_col = 20.min(w / 2);
@@ -813,14 +845,31 @@ fn draw_wb_mods(f: &mut Frame, app: &App, _id: &str, area: Rect, focused: bool) 
             area,
             left_label,
             Some(Line::styled(
-                tr("/ 筛选 · I 详情 · A 导入 · B 搜索 · Z 备份 · C 检查"),
-                fg(ACCENT),
+                if app.mod_selected_files.is_empty() {
+                    tformat!(
+                        "[{}] E 过滤 · / 筛选 · M 多选 · F 搜索 · G 目录",
+                        tr(app.mod_status_filter.label())
+                    )
+                } else {
+                    tformat!(
+                        "已选 {} 项 · Space 批量启停 · Del 移出 · Esc 取消",
+                        app.mod_selected_files.len()
+                    )
+                },
+                fg(if app.mod_selected_files.is_empty() {
+                    ACCENT
+                } else {
+                    WARN
+                }),
             )),
         );
         let items = visible
             .iter()
             .map(|entry| {
-                let (dot, status_text, color) = if entry.enabled {
+                let marked = app.mod_selected_files.contains(&entry.filename);
+                let (dot, status_text, color) = if marked {
+                    ("✓ ", tr("已选中"), INFO)
+                } else if entry.enabled {
                     ("● ", tr("已启用"), ACCENT)
                 } else {
                     ("○ ", tr("已禁用"), WARN)
@@ -1074,6 +1123,63 @@ fn draw_wb_packs(f: &mut Frame, app: &App, area: Rect, focused: bool) {
 }
 
 fn draw_wb_worlds(f: &mut Frame, app: &App, area: Rect, focused: bool) {
+    if let Some((world_name, query, search, sel)) = &app.datapack_search {
+        let body = render_panel_toolbar(
+            f,
+            area,
+            Line::from(vec![
+                Span::styled(
+                    format!("{} 数据包 · ", app.online_source.label()),
+                    bold(ACCENT),
+                ),
+                Span::styled(
+                    format!(
+                        "{world_name} · {query} ({}/{})",
+                        search.offset.saturating_add(1),
+                        search.total_hits
+                    ),
+                    fg(TEXT),
+                ),
+            ]),
+            Some(Line::styled(
+                tr("S 切换源 · Enter 安装 · Esc 返回"),
+                fg(MUTED),
+            )),
+        );
+        let w = body.width.saturating_sub(3) as usize;
+        let items: Vec<ListItem> = search
+            .hits
+            .iter()
+            .map(|hit| {
+                ListItem::new(vec![
+                    Line::styled(clip_str(&hit.title, w), bold(TEXT)),
+                    Line::styled(
+                        format!("  {}", clip_str(&hit.description, w.saturating_sub(2))),
+                        fg(MUTED),
+                    ),
+                ])
+            })
+            .collect();
+        let empty = [Line::styled(
+            format!(" {}", tr("没有匹配的数据包")),
+            fg(MUTED),
+        )];
+        render_selectable_list(
+            f,
+            app,
+            SelectList {
+                area: body,
+                pane: PaneFocus::Right,
+                selected: *sel,
+                row_height: 2,
+                focused,
+                empty: &empty,
+            },
+            items,
+        );
+        return;
+    }
+
     if let Some((world_name, dps, sel)) = &app.world_datapacks {
         let body = render_panel_toolbar(
             f,
@@ -1087,7 +1193,7 @@ fn draw_wb_worlds(f: &mut Frame, app: &App, area: Rect, focused: bool) {
                 bold(INFO),
             ),
             Some(Line::styled(
-                tr("Space 启用/禁用 · A 导入 · Del 移除 · Esc 返回"),
+                tr("Space 启停 · F 在线搜 · A 导入 · Del 移除 · Esc 返回"),
                 fg(ACCENT),
             )),
         );
@@ -1308,6 +1414,32 @@ fn draw_wb_servers(f: &mut Frame, app: &App, area: Rect, focused: bool) {
     );
 }
 
+pub(in crate::ui) fn wb_loader_rows(
+    summary: Option<&crate::instance_summary_service::InstanceSummary>,
+) -> Vec<crate::ui::state::WbLoaderRow> {
+    use crate::instance_summary_service::LoaderKind;
+    use crate::loader_catalog::InstallerKind;
+    use crate::ui::state::WbLoaderRow;
+    let mut rows = vec![
+        WbLoaderRow::LocalOptiFine,
+        WbLoaderRow::MinecraftCore,
+        WbLoaderRow::Installer(InstallerKind::Forge),
+        WbLoaderRow::Installer(InstallerKind::NeoForge),
+        WbLoaderRow::Installer(InstallerKind::OptiFine),
+        WbLoaderRow::Installer(InstallerKind::Fabric),
+        WbLoaderRow::Installer(InstallerKind::Quilt),
+    ];
+    if let Some(s) = summary {
+        if matches!(s.loader, LoaderKind::Fabric | LoaderKind::Quilt) {
+            rows.push(WbLoaderRow::FabricApi);
+            if s.optifine_version.is_some() {
+                rows.push(WbLoaderRow::OptiFabric);
+            }
+        }
+    }
+    rows
+}
+
 pub(in crate::ui) fn loader_row_state(
     summary: Option<&crate::instance_summary_service::InstanceSummary>,
     dual_mode: bool,
@@ -1448,6 +1580,68 @@ fn draw_wb_loaders(f: &mut Frame, app: &App, id: &str, area: Rect, focused: bool
             )
         };
         items.push(ListItem::new(vec![line1, line2]));
+    }
+
+    if let Some(s) = summary {
+        if matches!(
+            s.loader,
+            crate::instance_summary_service::LoaderKind::Fabric
+                | crate::instance_summary_service::LoaderKind::Quilt
+        ) {
+            let api_name = if s.loader == crate::instance_summary_service::LoaderKind::Quilt {
+                "QSL / QFAPI"
+            } else {
+                "Fabric API"
+            };
+            let (l1, l2) = if let Some(ver) = &s.fabric_api_version {
+                (
+                    Line::from(vec![Span::styled(
+                        format!("◆ {api_name}  {ver}"),
+                        bold(ACCENT),
+                    )]),
+                    Line::styled(
+                        format!("  {}", tr("核心前置已就绪 · Enter 更新 · X 卸载")),
+                        fg(SUBTEXT),
+                    ),
+                )
+            } else {
+                (
+                    Line::styled(format!("◈ {api_name}  [未安装]"), bold(WARN)),
+                    Line::styled(
+                        format!(
+                            "  {}",
+                            tr("⚠ 强烈建议安装：绝大多数模组运行必需前置 (Enter 一键安装)")
+                        ),
+                        fg(WARN),
+                    ),
+                )
+            };
+            items.push(ListItem::new(vec![l1, l2]));
+
+            if s.optifine_version.is_some() {
+                let (o1, o2) = if let Some(ver) = &s.optifabric_version {
+                    (
+                        Line::styled(format!("◆ OptiFabric  {ver}"), bold(INFO)),
+                        Line::styled(
+                            format!("  {}", tr("OptiFine 桥接模组已就绪 · Enter 更新 · X 卸载")),
+                            fg(SUBTEXT),
+                        ),
+                    )
+                } else {
+                    (
+                        Line::styled("◈ OptiFabric  [未安装]", bold(WARN)),
+                        Line::styled(
+                            format!(
+                                "  {}",
+                                tr("⚠ 必须安装：否则 OptiFine 在 Fabric 下不会生效 (Enter 一键安装)")
+                            ),
+                            fg(WARN),
+                        ),
+                    )
+                };
+                items.push(ListItem::new(vec![o1, o2]));
+            }
+        }
     }
 
     render_selectable_list(

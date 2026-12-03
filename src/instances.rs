@@ -45,6 +45,10 @@ pub struct InstanceInfo {
     #[serde(default)]
     pub display_name: String,
     #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub hidden: bool,
+    #[serde(default)]
     pub settings: Option<crate::config::InstanceSettings>,
     #[serde(default)]
     pub pinned: bool,
@@ -58,6 +62,8 @@ pub struct InstanceInfo {
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct InstanceMeta {
     pub display_name: String,
+    pub description: String,
+    pub hidden: bool,
     pub pinned: bool,
     pub last_played: u64,
     pub play_count: u64,
@@ -118,6 +124,8 @@ pub fn metadata_map(config: &Config) -> HashMap<String, InstanceMeta> {
                 id,
                 InstanceMeta {
                     display_name: info.display_name,
+                    description: info.description,
+                    hidden: info.hidden,
                     pinned: info.pinned,
                     last_played: info.last_played,
                     play_count: info.play_count,
@@ -164,6 +172,33 @@ pub fn open_instance_dir(config: &Config, id: &str) -> Result<PathBuf> {
     let dir = config.effective(id)?.instance_dir(id)?;
     open_directory_in_os(&dir)?;
     Ok(dir)
+}
+pub fn open_instance_subdir(config: &Config, id: &str, subdir: &str) -> Result<PathBuf> {
+    valid_id(subdir)?;
+    let dir = config.effective(id)?.instance_dir(id)?.join(subdir);
+    fs::create_dir_all(&dir)?;
+    open_directory_in_os(&dir)?;
+    Ok(dir)
+}
+pub fn set_description(config: &Config, id: &str, desc: &str) -> Result<()> {
+    valid_id(id)?;
+    if desc.chars().any(char::is_control) || desc.chars().count() > 160 {
+        bail!("实例备注最多 160 个字符，不能包含控制字符");
+    }
+    let mut editor = InstanceMetadataEditor::begin(config, id)?;
+    editor.value["description"] = desc.trim().into();
+    editor.commit()
+}
+pub fn toggle_hidden(config: &Config, id: &str) -> Result<bool> {
+    let mut editor = InstanceMetadataEditor::begin(config, id)?;
+    let next = !editor
+        .value
+        .get("hidden")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    editor.value["hidden"] = json!(next);
+    editor.commit()?;
+    Ok(next)
 }
 pub fn open_directory_in_os(dir: &Path) -> Result<()> {
     reject_link(dir)?;

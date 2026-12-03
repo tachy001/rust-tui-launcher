@@ -72,6 +72,34 @@ impl App {
                     picker.next_bookmark();
                     self.file_picker = Some(picker);
                 }
+                KeyCode::Char(' ')
+                    if picker.purpose == super::file_picker::FilePickPurpose::SelectGameDir =>
+                {
+                    let chosen = picker.current_dir.clone();
+                    let label = chosen
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("游戏目录")
+                        .to_owned();
+                    let mut candidate = self.config.clone();
+                    let mut dirs = candidate.effective_game_dirs();
+                    if !dirs.iter().any(|d| d.path == chosen) {
+                        dirs.push(crate::config::GameDirBookmark {
+                            label,
+                            path: chosen.clone(),
+                        });
+                    }
+                    candidate.game_dirs = dirs;
+                    candidate.game_dir = chosen;
+                    if let Err(err) = candidate.save() {
+                        self.log(format!("{err:#}"));
+                    } else {
+                        self.config = candidate;
+                        self.refresh_local_instances();
+                        self.log(tr("已切换并保存游戏目录"));
+                    }
+                }
                 KeyCode::Backspace | KeyCode::Left => {
                     if !picker.filter.is_empty() {
                         picker.filter.pop();
@@ -194,6 +222,7 @@ impl App {
                                         self.sync_managed_data();
                                     }
                                 }
+                                super::file_picker::FilePickPurpose::SelectGameDir => {}
                             }
                         }
                     } else {
@@ -375,7 +404,7 @@ impl App {
         }
 
         if let Some(selected) = self.download_source_picker {
-            let count = 3;
+            let count = 4;
             match key.code {
                 KeyCode::Up | KeyCode::Char('k') => {
                     self.download_source_picker = Some((selected + count - 1) % count);
@@ -390,11 +419,16 @@ impl App {
                     self.download_source_picker = None;
                     match selected {
                         0 => {
-                            if let Err(err) = self.save_setting(None, 11, "bmclapi") {
+                            if let Err(err) = self.save_setting(None, 11, "auto") {
                                 self.log(format!("{err:#}"));
                             }
                         }
                         1 => {
+                            if let Err(err) = self.save_setting(None, 11, "bmclapi") {
+                                self.log(format!("{err:#}"));
+                            }
+                        }
+                        2 => {
                             if let Err(err) = self.save_setting(None, 11, "official") {
                                 self.log(format!("{err:#}"));
                             }
@@ -402,7 +436,7 @@ impl App {
                         _ => {
                             let initial = if matches!(
                                 self.config.download_source.as_str(),
-                                "bmclapi" | "official"
+                                "auto" | "bmclapi" | "official"
                             ) {
                                 "https://".to_owned()
                             } else {
@@ -414,6 +448,153 @@ impl App {
                     }
                 }
                 _ => {}
+            }
+            return false;
+        }
+
+        if let Some(selected) = self.game_dir_picker {
+            let dirs = self.config.effective_game_dirs();
+            let count = dirs.len();
+            match key.code {
+                KeyCode::Esc | KeyCode::Char('q') => self.game_dir_picker = None,
+                KeyCode::Up | KeyCode::Char('k') if count > 0 => {
+                    self.game_dir_picker = Some((selected + count - 1) % count);
+                }
+                KeyCode::Down | KeyCode::Char('j') if count > 0 => {
+                    self.game_dir_picker = Some((selected + 1) % count);
+                }
+                KeyCode::Enter | KeyCode::Char(' ') if count > 0 => {
+                    if let Some(bm) = dirs.get(selected.min(count - 1)) {
+                        let chosen_path = bm.path.clone();
+                        self.game_dir_picker = None;
+                        let mut candidate = self.config.clone();
+                        candidate.game_dirs = dirs;
+                        candidate.game_dir = chosen_path;
+                        if let Err(err) = candidate.save() {
+                            self.log(format!("{err:#}"));
+                        } else {
+                            self.config = candidate;
+                            self.refresh_local_instances();
+                            self.log(tformat!(
+                                "已切换游戏目录：{}",
+                                self.config.game_dir.display()
+                            ));
+                        }
+                    }
+                }
+                KeyCode::Char('a') => {
+                    self.game_dir_picker = None;
+                    self.file_picker = Some(super::file_picker::FilePickerModal::open(
+                        super::file_picker::FilePickPurpose::SelectGameDir,
+                        &self.config.game_dir,
+                    ));
+                }
+                KeyCode::Char('c') => {
+                    self.game_dir_picker = None;
+                    self.editor_instance = None;
+                    self.editor = Some(Editor::new(
+                        EditKind::GlobalSetting(3),
+                        self.config.game_dir.display().to_string(),
+                    ));
+                }
+                KeyCode::F(2) if count > 0 => {
+                    let idx = selected.min(count - 1);
+                    let cur = dirs[idx].label.clone();
+                    self.editor = Some(Editor::new(EditKind::GameDirAlias(idx), cur));
+                }
+                KeyCode::Delete if count > 1 => {
+                    let idx = selected.min(count - 1);
+                    let mut updated = dirs;
+                    let removed = updated.remove(idx);
+                    let mut candidate = self.config.clone();
+                    candidate.game_dirs = updated;
+                    if candidate.game_dir == removed.path {
+                        candidate.game_dir = candidate.game_dirs[0].path.clone();
+                    }
+                    if let Err(err) = candidate.save() {
+                        self.log(format!("{err:#}"));
+                    } else {
+                        self.config = candidate;
+                        self.refresh_local_instances();
+                        self.game_dir_picker = Some(
+                            idx.min(self.config.effective_game_dirs().len().saturating_sub(1)),
+                        );
+                    }
+                }
+                _ => {}
+            }
+            return false;
+        }
+
+        if let Some(mut wizard) = self.export_wizard.take() {
+            let count = 10usize;
+            match key.code {
+                KeyCode::Esc | KeyCode::Char('q') => return false,
+                KeyCode::Up | KeyCode::Char('k') => {
+                    wizard.selected = (wizard.selected + count - 1) % count;
+                    self.export_wizard = Some(wizard);
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    wizard.selected = (wizard.selected + 1) % count;
+                    self.export_wizard = Some(wizard);
+                }
+                KeyCode::Enter | KeyCode::Char(' ') => match wizard.selected {
+                    0 => {
+                        let cur = wizard.options.pack_name.clone();
+                        self.export_wizard = Some(wizard);
+                        self.editor = Some(Editor::new(EditKind::ExportWizardField(0), cur));
+                    }
+                    1 => {
+                        let cur = wizard.options.version_id.clone();
+                        self.export_wizard = Some(wizard);
+                        self.editor = Some(Editor::new(EditKind::ExportWizardField(1), cur));
+                    }
+                    2 => {
+                        let cur = wizard.output_path.clone();
+                        self.export_wizard = Some(wizard);
+                        self.editor = Some(Editor::new(EditKind::ExportWizardField(2), cur));
+                    }
+                    3 => {
+                        wizard.options.include_mods_and_config =
+                            !wizard.options.include_mods_and_config;
+                        self.export_wizard = Some(wizard);
+                    }
+                    4 => {
+                        wizard.options.include_scripts_and_datapacks =
+                            !wizard.options.include_scripts_and_datapacks;
+                        self.export_wizard = Some(wizard);
+                    }
+                    5 => {
+                        wizard.options.include_resource_and_shaders =
+                            !wizard.options.include_resource_and_shaders;
+                        self.export_wizard = Some(wizard);
+                    }
+                    6 => {
+                        wizard.options.include_game_options = !wizard.options.include_game_options;
+                        self.export_wizard = Some(wizard);
+                    }
+                    7 => {
+                        wizard.options.include_disabled_mods =
+                            !wizard.options.include_disabled_mods;
+                        self.export_wizard = Some(wizard);
+                    }
+                    8 => {
+                        wizard.options.include_minimaps_and_servers =
+                            !wizard.options.include_minimaps_and_servers;
+                        self.export_wizard = Some(wizard);
+                    }
+                    _ => {
+                        let config = self.config.clone();
+                        let id = wizard.instance_id;
+                        let out = std::path::PathBuf::from(wizard.output_path);
+                        let opts = wizard.options;
+                        self.work(super::state::WorkKind::Other, move |b| {
+                            b.export_pack_with_options(&config, &id, &out, &opts)?;
+                            Ok(tformat!("整合包已导出：{}", out.display()))
+                        });
+                    }
+                },
+                _ => self.export_wizard = Some(wizard),
             }
             return false;
         }
@@ -957,15 +1138,23 @@ impl App {
                     self.restore_instance_selection();
                     self.sync_selection_to_managed();
                 }
-                KeyCode::Char('g') => self.trigger_overview_action(9),
+                KeyCode::Char('d') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    self.edit_or_toggle_setting(None, 3, false);
+                }
+                KeyCode::Char('H') => {
+                    self.show_hidden_instances = !self.show_hidden_instances;
+                    self.restore_instance_selection();
+                    self.sync_selection_to_managed();
+                }
+                KeyCode::Char('g') => self.trigger_overview_action(10),
                 KeyCode::Char('x') => self.trigger_overview_action(1),
                 KeyCode::Char('b') => self.trigger_overview_action(2),
                 KeyCode::Char('d') => self.trigger_overview_action(3),
                 KeyCode::Char('l') => self.trigger_overview_action(4),
                 KeyCode::F(2) => self.trigger_overview_action(5),
-                KeyCode::Char('t') => self.trigger_overview_action(6),
-                KeyCode::Char('e') => self.trigger_overview_action(7),
-                KeyCode::Delete => self.trigger_overview_action(11),
+                KeyCode::Char('t') => self.trigger_overview_action(7),
+                KeyCode::Char('e') => self.trigger_overview_action(8),
+                KeyCode::Delete => self.trigger_overview_action(OVERVIEW_ACTIONS.len() - 1),
                 KeyCode::Char('f') => self.install_loader_shortcut(Loader::Fabric, false),
                 KeyCode::Char('u') => self.install_loader_shortcut(Loader::Quilt, false),
                 KeyCode::Char('h') => {
@@ -1006,6 +1195,10 @@ impl App {
                 } else if self.wb_tab == WorkbenchTab::Mods && self.mod_removed.is_some() {
                     self.mod_removed = None;
                     self.mod_sel = 0;
+                } else if self.wb_tab == WorkbenchTab::Mods && !self.mod_selected_files.is_empty() {
+                    self.mod_selected_files.clear();
+                } else if self.wb_tab == WorkbenchTab::Worlds && self.datapack_search.is_some() {
+                    self.datapack_search = None;
                 } else if self.wb_tab == WorkbenchTab::Worlds && self.world_datapacks.is_some() {
                     self.world_datapacks = None;
                 } else {
@@ -1128,14 +1321,31 @@ impl App {
                             if let Some(hit) = search.hits.get(self.mod_sel) {
                                 self.install_online_mod(hit.project_id.clone(), None);
                             }
-                        } else if let (Some(id), Some(entry)) = (
-                            self.active_instance(),
-                            self.visible_local_mods().get(self.mod_sel),
-                        ) {
-                            let filename = entry.filename.clone();
-                            let res = mods::toggle(&self.config, &id, &filename);
-                            self.report(res.map(|_| "Mod 状态已更新，下次启动生效".into()));
-                            self.sync_managed_data();
+                        } else if let Some(id) = self.active_instance() {
+                            if !self.mod_selected_files.is_empty() {
+                                let files: Vec<String> =
+                                    self.mod_selected_files.iter().cloned().collect();
+                                let any_disabled = files
+                                    .iter()
+                                    .any(|f| f.to_ascii_lowercase().ends_with(".disabled"));
+                                let res = mods::set_enabled_batch(
+                                    &self.config,
+                                    &id,
+                                    &files,
+                                    any_disabled,
+                                );
+                                self.report(
+                                    res.map(|n| tformat!("已批量更新 {n} 个 Mod 状态", n = n)),
+                                );
+                                self.mod_selected_files.clear();
+                                self.sync_managed_data();
+                            } else if let Some(entry) = self.visible_local_mods().get(self.mod_sel)
+                            {
+                                let filename = entry.filename.clone();
+                                let res = mods::toggle(&self.config, &id, &filename);
+                                self.report(res.map(|_| "Mod 状态已更新，下次启动生效".into()));
+                                self.sync_managed_data();
+                            }
                         }
                     }
                     KeyCode::Char('/')
@@ -1147,6 +1357,58 @@ impl App {
                             EditKind::ModLocalFilter,
                             self.mod_local_query.clone(),
                         ));
+                    }
+                    KeyCode::Char('a')
+                        if key.modifiers.contains(KeyModifiers::CONTROL)
+                            && self.mod_search.is_none()
+                            && self.mod_versions.is_none()
+                            && self.mod_removed.is_none() =>
+                    {
+                        let visible_names: Vec<String> = self
+                            .visible_local_mods()
+                            .into_iter()
+                            .map(|m| m.filename.clone())
+                            .collect();
+                        if !visible_names.is_empty()
+                            && visible_names
+                                .iter()
+                                .all(|n| self.mod_selected_files.contains(n))
+                        {
+                            self.mod_selected_files.clear();
+                        } else {
+                            self.mod_selected_files.extend(visible_names);
+                        }
+                    }
+                    KeyCode::Char('e')
+                        if self.mod_search.is_none()
+                            && self.mod_versions.is_none()
+                            && self.mod_removed.is_none() =>
+                    {
+                        self.mod_status_filter = self.mod_status_filter.next();
+                        self.mod_sel = 0;
+                    }
+                    KeyCode::Char('m') | KeyCode::Insert
+                        if self.mod_search.is_none()
+                            && self.mod_versions.is_none()
+                            && self.mod_removed.is_none() =>
+                    {
+                        if let Some(entry) = self.visible_local_mods().get(self.mod_sel) {
+                            let name = entry.filename.clone();
+                            if !self.mod_selected_files.remove(&name) {
+                                self.mod_selected_files.insert(name);
+                            }
+                        }
+                    }
+                    KeyCode::Char('g')
+                        if self.mod_search.is_none()
+                            && self.mod_versions.is_none()
+                            && self.mod_removed.is_none() =>
+                    {
+                        if let Some(id) = self.active_instance() {
+                            let res =
+                                crate::instances::open_instance_subdir(&self.config, &id, "mods");
+                            self.report(res.map(|p| tformat!("已打开 Mod 目录：{}", p.display())));
+                        }
                     }
                     KeyCode::Char('a') if self.task.is_none() => {
                         self.file_picker = Some(super::file_picker::FilePickerModal::open(
@@ -1222,21 +1484,32 @@ impl App {
                             );
                         }
                     }
-                    KeyCode::Delete
+                    KeyCode::Delete | KeyCode::Char('x')
                         if self.task.is_none()
                             && self.mod_search.is_none()
                             && self.mod_versions.is_none()
                             && self.mod_removed.is_none() =>
                     {
-                        if let (Some(id), Some(entry)) = (
-                            self.active_instance(),
-                            self.visible_local_mods().get(self.mod_sel),
-                        ) {
-                            let filename = entry.filename.clone();
-                            let res = mods::remove(&self.config, &id, &filename)
-                                .map(|backup| tformat!("Mod 已移出，备份：{}", backup.display()));
-                            self.report(res);
-                            self.sync_managed_data();
+                        if let Some(id) = self.active_instance() {
+                            if !self.mod_selected_files.is_empty() {
+                                let files: Vec<String> =
+                                    self.mod_selected_files.iter().cloned().collect();
+                                let res = mods::remove_batch(&self.config, &id, &files);
+                                self.report(
+                                    res.map(|n| tformat!("已批量移出 {n} 个 Mod 到备份", n = n)),
+                                );
+                                self.mod_selected_files.clear();
+                                self.sync_managed_data();
+                            } else if let Some(entry) = self.visible_local_mods().get(self.mod_sel)
+                            {
+                                let filename = entry.filename.clone();
+                                let res =
+                                    mods::remove(&self.config, &id, &filename).map(|backup| {
+                                        tformat!("Mod 已移出，备份：{}", backup.display())
+                                    });
+                                self.report(res);
+                                self.sync_managed_data();
+                            }
                         }
                     }
                     KeyCode::Char('z')
@@ -1262,6 +1535,21 @@ impl App {
                     return;
                 }
                 match key.code {
+                    KeyCode::Char('s') if self.pack_search.is_some() && self.task.is_none() => {
+                        self.online_source = self.online_source.toggle();
+                        let q = self.pack_query.clone();
+                        self.search_online_packs(q, 0);
+                    }
+                    KeyCode::Char('g')
+                        if self.pack_search.is_none() && self.pack_removed.is_none() =>
+                    {
+                        if let Some(id) = self.active_instance() {
+                            let sub = self.pack_kind.subdir();
+                            let res =
+                                crate::instances::open_instance_subdir(&self.config, &id, sub);
+                            self.report(res.map(|p| tformat!("已打开目录：{}", p.display())));
+                        }
+                    }
                     KeyCode::Char('s')
                         if self.pack_search.is_none() && self.pack_removed.is_none() =>
                     {
@@ -1310,6 +1598,58 @@ impl App {
                             );
                             self.report(res.map(|_| tr("状态已更新").into()));
                             self.sync_managed_data();
+                        }
+                    }
+                    KeyCode::Char('a')
+                        if key.modifiers.contains(KeyModifiers::CONTROL)
+                            && self.mod_search.is_none()
+                            && self.mod_versions.is_none()
+                            && self.mod_removed.is_none() =>
+                    {
+                        let visible_names: Vec<String> = self
+                            .visible_local_mods()
+                            .into_iter()
+                            .map(|m| m.filename.clone())
+                            .collect();
+                        if !visible_names.is_empty()
+                            && visible_names
+                                .iter()
+                                .all(|n| self.mod_selected_files.contains(n))
+                        {
+                            self.mod_selected_files.clear();
+                        } else {
+                            self.mod_selected_files.extend(visible_names);
+                        }
+                    }
+                    KeyCode::Char('e')
+                        if self.mod_search.is_none()
+                            && self.mod_versions.is_none()
+                            && self.mod_removed.is_none() =>
+                    {
+                        self.mod_status_filter = self.mod_status_filter.next();
+                        self.mod_sel = 0;
+                    }
+                    KeyCode::Char('m') | KeyCode::Insert
+                        if self.mod_search.is_none()
+                            && self.mod_versions.is_none()
+                            && self.mod_removed.is_none() =>
+                    {
+                        if let Some(entry) = self.visible_local_mods().get(self.mod_sel) {
+                            let name = entry.filename.clone();
+                            if !self.mod_selected_files.remove(&name) {
+                                self.mod_selected_files.insert(name);
+                            }
+                        }
+                    }
+                    KeyCode::Char('g')
+                        if self.mod_search.is_none()
+                            && self.mod_versions.is_none()
+                            && self.mod_removed.is_none() =>
+                    {
+                        if let Some(id) = self.active_instance() {
+                            let res =
+                                crate::instances::open_instance_subdir(&self.config, &id, "mods");
+                            self.report(res.map(|p| tformat!("已打开 Mod 目录：{}", p.display())));
                         }
                     }
                     KeyCode::Char('a') if self.task.is_none() => {
@@ -1376,6 +1716,39 @@ impl App {
                 }
             }
             WorkbenchTab::Worlds => {
+                if let Some((world_name, query, search, mut sel)) = self.datapack_search.take() {
+                    let count = search.hits.len();
+                    if move_cursor(&mut sel, count, key.code) {
+                        self.datapack_search = Some((world_name, query, search, sel));
+                        return;
+                    }
+                    match key.code {
+                        KeyCode::Esc | KeyCode::Backspace => {
+                            if let Some(id) = self.active_instance() {
+                                if let Ok(dps) =
+                                    crate::worlds::list_datapacks(&self.config, &id, &world_name)
+                                {
+                                    self.world_datapacks = Some((world_name, dps, 0));
+                                }
+                            }
+                        }
+                        KeyCode::Char('s') if self.task.is_none() => {
+                            self.online_source = self.online_source.toggle();
+                            self.search_online_datapacks(world_name, query, 0);
+                        }
+                        KeyCode::Enter | KeyCode::Char(' ') if self.task.is_none() => {
+                            if let Some(hit) = search.hits.get(sel) {
+                                self.install_online_datapack(
+                                    world_name.clone(),
+                                    hit.project_id.clone(),
+                                );
+                            }
+                            self.datapack_search = Some((world_name, query, search, sel));
+                        }
+                        _ => self.datapack_search = Some((world_name, query, search, sel)),
+                    }
+                    return;
+                }
                 if let Some((world_name, dps, mut sel)) = self.world_datapacks.take() {
                     let count = dps.len();
                     if move_cursor(&mut sel, count, key.code) {
@@ -1418,6 +1791,10 @@ impl App {
                                 super::file_picker::FilePickPurpose::ImportDatapack(world_name),
                                 &self.config.game_dir,
                             ));
+                        }
+                        KeyCode::Char('f') | KeyCode::Char('b') if self.task.is_none() => {
+                            self.world_datapacks = Some((world_name, dps, sel));
+                            self.editor = Some(Editor::new(EditKind::DatapackQuery, String::new()));
                         }
                         KeyCode::Delete if count > 0 && self.task.is_none() => {
                             if let Some(id) = self.active_instance() {
@@ -1560,6 +1937,58 @@ impl App {
                     KeyCode::Enter | KeyCode::Char('t') if self.task.is_none() => {
                         self.ping_selected_server();
                     }
+                    KeyCode::Char('a')
+                        if key.modifiers.contains(KeyModifiers::CONTROL)
+                            && self.mod_search.is_none()
+                            && self.mod_versions.is_none()
+                            && self.mod_removed.is_none() =>
+                    {
+                        let visible_names: Vec<String> = self
+                            .visible_local_mods()
+                            .into_iter()
+                            .map(|m| m.filename.clone())
+                            .collect();
+                        if !visible_names.is_empty()
+                            && visible_names
+                                .iter()
+                                .all(|n| self.mod_selected_files.contains(n))
+                        {
+                            self.mod_selected_files.clear();
+                        } else {
+                            self.mod_selected_files.extend(visible_names);
+                        }
+                    }
+                    KeyCode::Char('e')
+                        if self.mod_search.is_none()
+                            && self.mod_versions.is_none()
+                            && self.mod_removed.is_none() =>
+                    {
+                        self.mod_status_filter = self.mod_status_filter.next();
+                        self.mod_sel = 0;
+                    }
+                    KeyCode::Char('m') | KeyCode::Insert
+                        if self.mod_search.is_none()
+                            && self.mod_versions.is_none()
+                            && self.mod_removed.is_none() =>
+                    {
+                        if let Some(entry) = self.visible_local_mods().get(self.mod_sel) {
+                            let name = entry.filename.clone();
+                            if !self.mod_selected_files.remove(&name) {
+                                self.mod_selected_files.insert(name);
+                            }
+                        }
+                    }
+                    KeyCode::Char('g')
+                        if self.mod_search.is_none()
+                            && self.mod_versions.is_none()
+                            && self.mod_removed.is_none() =>
+                    {
+                        if let Some(id) = self.active_instance() {
+                            let res =
+                                crate::instances::open_instance_subdir(&self.config, &id, "mods");
+                            self.report(res.map(|p| tformat!("已打开 Mod 目录：{}", p.display())));
+                        }
+                    }
                     KeyCode::Char('a') if self.task.is_none() => {
                         self.editing_server_idx = None;
                         self.editor = Some(Editor::new(EditKind::ServerName, String::new()));
@@ -1634,26 +2063,26 @@ impl App {
                 }
             }
             WorkbenchTab::Loaders => {
-                if move_cursor(&mut self.wb_loader_sel, 7, key.code) {
+                let rows = super::view::wb_loader_rows(
+                    self.active_instance()
+                        .and_then(|id| self.summaries.get(&id)),
+                );
+                if move_cursor(&mut self.wb_loader_sel, rows.len(), key.code) {
                     return;
                 }
+                let selected_row = rows.get(self.wb_loader_sel).copied();
                 match key.code {
-                    KeyCode::Enter => match self.wb_loader_sel {
-                        0 if self.task.is_none() => {
+                    KeyCode::Enter => match selected_row {
+                        Some(super::state::WbLoaderRow::LocalOptiFine) if self.task.is_none() => {
                             self.file_picker = Some(super::file_picker::FilePickerModal::open(
                                 super::file_picker::FilePickPurpose::LocalOptiFineJar,
                                 &self.config.game_dir,
                             ));
                         }
-                        1 => self.trigger_overview_action(1),
-                        2..=6 => {
-                            let kind = match self.wb_loader_sel {
-                                2 => crate::loader_catalog::InstallerKind::Forge,
-                                3 => crate::loader_catalog::InstallerKind::NeoForge,
-                                4 => crate::loader_catalog::InstallerKind::OptiFine,
-                                5 => crate::loader_catalog::InstallerKind::Fabric,
-                                _ => crate::loader_catalog::InstallerKind::Quilt,
-                            };
+                        Some(super::state::WbLoaderRow::MinecraftCore) => {
+                            self.trigger_overview_action(1);
+                        }
+                        Some(super::state::WbLoaderRow::Installer(kind)) => {
                             if let Some(id) = self.active_instance() {
                                 let (_, incompatible) = super::view::loader_row_state(
                                     self.summaries.get(&id),
@@ -1670,20 +2099,40 @@ impl App {
                             }
                             self.choose_loader(kind, false);
                         }
+                        Some(super::state::WbLoaderRow::FabricApi) if self.task.is_none() => {
+                            let is_quilt = self
+                                .active_instance()
+                                .and_then(|id| self.summaries.get(&id))
+                                .is_some_and(|s| {
+                                    s.loader == crate::instance_summary_service::LoaderKind::Quilt
+                                });
+                            let project = if is_quilt { "qvIfYCYJ" } else { "P7dR8mSH" };
+                            self.install_online_mod(project.into(), None);
+                        }
+                        Some(super::state::WbLoaderRow::OptiFabric) if self.task.is_none() => {
+                            self.install_online_mod("cf:322385".into(), None);
+                        }
                         _ => {}
                     },
                     KeyCode::Char('x') | KeyCode::Delete if self.task.is_none() => {
                         if let Some(id) = self.active_instance() {
-                            let res = if self.wb_loader_sel == 4 {
-                                crate::loader_mutation_service::remove_optifine_in_place(
+                            let res = match selected_row {
+                                Some(super::state::WbLoaderRow::Installer(
+                                    crate::loader_catalog::InstallerKind::OptiFine,
+                                )) => crate::loader_mutation_service::remove_optifine_in_place(
                                     &self.config,
                                     &id,
-                                )
-                            } else {
-                                crate::loader_mutation_service::remove_loader_in_place(
+                                ),
+                                Some(super::state::WbLoaderRow::FabricApi) => {
+                                    mods::remove_matching_addon(&self.config, &id, "fabric-api")
+                                }
+                                Some(super::state::WbLoaderRow::OptiFabric) => {
+                                    mods::remove_matching_addon(&self.config, &id, "optifabric")
+                                }
+                                _ => crate::loader_mutation_service::remove_loader_in_place(
                                     &self.config,
                                     &id,
-                                )
+                                ),
                             };
                             self.report(res);
                             self.refresh_local_instances();
@@ -1861,7 +2310,7 @@ impl App {
                     _ => {}
                 }
             } else if self.settings_cat == 6 {
-                if move_cursor(&mut self.maintenance_sel, 5, key.code) {
+                if move_cursor(&mut self.maintenance_sel, 7, key.code) {
                     return;
                 }
                 if key.code == KeyCode::Enter {
@@ -1937,6 +2386,8 @@ impl App {
     pub(super) fn has_active_modal(&self) -> bool {
         self.language_picker.is_some()
             || self.download_source_picker.is_some()
+            || self.game_dir_picker.is_some()
+            || self.export_wizard.is_some()
             || self.command_palette.is_some()
             || self.jvm_preset_picker.is_some()
             || self.java_picker.is_some()
@@ -2146,6 +2597,18 @@ impl App {
                 let _ = self.key(event::KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
             } else {
                 self.download_source_picker = Some(idx);
+            }
+        } else if let Some(sel) = self.game_dir_picker {
+            if sel == idx {
+                let _ = self.key(event::KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+            } else {
+                self.game_dir_picker = Some(idx);
+            }
+        } else if let Some(wizard) = &mut self.export_wizard {
+            if wizard.selected == idx {
+                let _ = self.key(event::KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+            } else {
+                wizard.selected = idx;
             }
         } else if let Some((sel, _)) = &mut self.jvm_preset_picker {
             if *sel == idx {

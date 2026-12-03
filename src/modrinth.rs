@@ -486,23 +486,30 @@ impl Backend {
                 }
             }
         }
+        let prefix_zh = config.should_prefix_mod_zh();
         let mut downloads = vec![];
         let mut cached_copies = vec![];
         let mut records = vec![];
         let mut filenames = HashSet::new();
         for version in plan {
             let file = primary_file(&version)?;
+            let target_filename = crate::mod_translations::prefixed_mod_filename(
+                prefix_zh,
+                &version.project_id,
+                &version.name,
+                &file.filename,
+            );
             let hash = file.hashes["sha1"].clone();
-            if !filenames.insert(file.filename.to_lowercase()) {
+            if !filenames.insert(target_filename.to_lowercase()) {
                 bail!("不同项目提供同名 JAR，无法同时安装");
             }
-            let dest = safe_path(&staging, &file.filename)?;
-            let active = safe_path(&game_dir.join("mods"), &file.filename)?;
+            let dest = safe_path(&staging, &target_filename)?;
+            let active = safe_path(&game_dir.join("mods"), &target_filename)?;
             if current.entries.values().any(|old| {
                 old.project != version.project_id
-                    && old.filename.eq_ignore_ascii_case(&file.filename)
+                    && old.filename.eq_ignore_ascii_case(&target_filename)
             }) {
-                bail!("该 JAR 文件名已由另一个项目管理：{}", file.filename);
+                bail!("该 JAR 文件名已由另一个项目管理：{target_filename}");
             }
             let already_valid =
                 valid_file_with_control(&active, Some(&hash), Some(file.size), &self.control)?;
@@ -511,16 +518,13 @@ impl Backend {
                 && current
                     .entries
                     .get(&version.project_id)
-                    .is_none_or(|old| !old.filename.eq_ignore_ascii_case(&file.filename))
+                    .is_none_or(|old| !old.filename.eq_ignore_ascii_case(&target_filename))
             {
-                bail!(
-                    "同名文件已存在且内容不同，不会覆盖手动安装的 Mod：{}",
-                    file.filename
-                );
+                bail!("同名文件已存在且内容不同，不会覆盖手动安装的 Mod：{target_filename}");
             }
             let disabled = safe_path(
                 &game_dir.join("mods"),
-                &format!("{}.disabled", file.filename),
+                &format!("{target_filename}.disabled"),
             )?;
             if !already_valid && target.loader == "fabric" {
                 crate::storage::atomic_copy_controlled(
@@ -546,7 +550,7 @@ impl Backend {
                     project: version.project_id.clone(),
                     version: version.id.clone(),
                     version_number: version.version_number.clone(),
-                    filename: file.filename.clone(),
+                    filename: target_filename,
                     sha1: hash,
                     size: file.size,
                     published: version.date_published.clone(),
@@ -670,7 +674,8 @@ impl Backend {
                 .files
                 .iter()
                 .find(|file| {
-                    file.filename == record.filename
+                    (file.filename == record.filename
+                        || record.filename.ends_with(&format!(" {}", file.filename)))
                         && file.hashes.get("sha1") == Some(&record.sha1)
                 })
                 .context("平台已不再提供原安装文件，请手动选择版本")?;

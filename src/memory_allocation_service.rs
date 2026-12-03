@@ -77,6 +77,23 @@ fn system_available() -> Result<u64> {
     }
     Ok(status.ullAvailPhys)
 }
+
+#[cfg(windows)]
+pub fn system_memory_summary_mb() -> Option<(u64, u64)> {
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    let mut status: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+    status.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+    if unsafe { GlobalMemoryStatusEx(&mut status) } == 0 {
+        return None;
+    }
+    Some((status.ullTotalPhys / MIB, status.ullAvailPhys / MIB))
+}
+
+#[cfg(not(windows))]
+pub fn system_memory_summary_mb() -> Option<(u64, u64)> {
+    let avail = SystemMemory.bytes().ok()? / MIB;
+    Some((avail.saturating_mul(2), avail))
+}
 #[cfg(target_os = "linux")]
 fn system_available() -> Result<u64> {
     let text = std::fs::read_to_string("/proc/meminfo")?;

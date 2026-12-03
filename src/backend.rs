@@ -54,6 +54,12 @@ pub enum Message {
         query: String,
         result: crate::modrinth::SearchResult,
     },
+    DatapackSearch {
+        instance: String,
+        world: String,
+        query: String,
+        result: crate::modrinth::SearchResult,
+    },
     ModpackSearch {
         query: String,
         mc_version: Option<String>,

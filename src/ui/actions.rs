@@ -42,6 +42,10 @@ impl App {
         let control = self.control.clone();
         let source = self.config.download_source.clone();
         let language = self.config.language.clone();
+        crate::download::GLOBAL_SPEED_LIMIT_BPS.store(
+            self.config.download_speed_limit_kbps.saturating_mul(1024),
+            std::sync::atomic::Ordering::Relaxed,
+        );
         thread::spawn(move || {
             crate::localization::set(&language);
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -268,13 +272,27 @@ impl App {
             }
             6 => {
                 self.editor_instance = Some(id.clone());
-                self.editor = Some(Editor::new(EditKind::CloneInstance, format!("{id}-copy")));
+                let desc = self
+                    .instance_metas
+                    .get(&id)
+                    .map(|m| m.description.clone())
+                    .unwrap_or_default();
+                self.editor = Some(Editor::new(EditKind::InstanceDescription, desc));
             }
             7 => {
                 self.editor_instance = Some(id.clone());
-                self.editor = Some(Editor::new(EditKind::ExportPack, format!("{id}.mrpack")));
+                self.editor = Some(Editor::new(EditKind::CloneInstance, format!("{id}-copy")));
             }
             8 => {
+                let display = self.names.get(&id).cloned().unwrap_or_else(|| id.clone());
+                self.export_wizard = Some(super::state::ExportWizardState {
+                    instance_id: id.clone(),
+                    output_path: format!("{id}.mrpack"),
+                    options: crate::pack::ExportOptions::default_for(display),
+                    selected: 0,
+                });
+            }
+            9 => {
                 self.editor_instance = Some(id.clone());
                 let ext = if cfg!(windows) { "bat" } else { "sh" };
                 self.editor = Some(Editor::new(
@@ -282,18 +300,33 @@ impl App {
                     format!("{id}-launch.{ext}"),
                 ));
             }
-            9 => match crate::instances::open_instance_dir(&self.config, &id) {
+            10 => match crate::instances::open_instance_dir(&self.config, &id) {
                 Ok(dir) => self.log(tformat!("已打开实例目录：{}", dir.display())),
                 Err(e) => self.log(format!("{e:#}")),
             },
-            10 => {
+            11 => match crate::instances::open_instance_subdir(&self.config, &id, "screenshots") {
+                Ok(dir) => self.log(tformat!("已打开截图目录：{}", dir.display())),
+                Err(e) => self.log(format!("{e:#}")),
+            },
+            12 => {
                 self.editor_instance = Some(id.clone());
                 self.editor = Some(Editor::new(
                     EditKind::ExportDiagnosis,
                     format!("{id}-diagnosis.zip"),
                 ));
             }
-            11 => {
+            13 => {
+                let res = crate::instances::toggle_hidden(&self.config, &id).map(|hidden| {
+                    if hidden {
+                        "实例已隐藏（在实例列表按 Shift+H 可随时查看）".into()
+                    } else {
+                        "实例已恢复在列表中显示".into()
+                    }
+                });
+                self.report(res);
+                self.refresh_local_instances();
+            }
+            14 => {
                 self.confirm = Some(ConfirmModal::RemoveInstance(id));
             }
             _ => {}
@@ -379,6 +412,12 @@ impl App {
                 22 => candidate.pre_launch_command = value.into(),
                 23 => candidate.wrapper_command = value.into(),
                 24 => candidate.post_exit_command = value.into(),
+                25 => candidate.isolation_mode = value.trim().into(),
+                26 => {
+                    candidate.download_speed_limit_kbps =
+                        value.trim().parse().context("限速必须为整数 KB/s")?;
+                }
+                27 => candidate.mod_zh_prefix = value.trim().into(),
                 _ => bail!("无效设置项"),
             }
             candidate.save()?;
@@ -424,13 +463,46 @@ impl App {
             self.language_picker = Some(pos);
             return;
         }
+        if index == 3 && scope.is_none() {
+            let dirs = self.config.effective_game_dirs();
+            let pos = dirs
+                .iter()
+                .position(|d| d.path == self.config.game_dir)
+                .unwrap_or(0);
+            self.game_dir_picker = Some(pos);
+            return;
+        }
         if index == 11 && scope.is_none() {
             let pos = match self.config.download_source.as_str() {
-                "bmclapi" => 0,
-                "official" => 1,
-                _ => 2,
+                "auto" => 0,
+                "bmclapi" => 1,
+                "official" => 2,
+                _ => 3,
             };
             self.download_source_picker = Some(pos);
+            return;
+        }
+        if index == 25 && scope.is_none() {
+            let next = match current.as_str() {
+                "follow" => "smart",
+                "smart" => "all",
+                "all" => "off",
+                _ => "follow",
+            };
+            if let Err(err) = self.save_setting(None, 25, next) {
+                self.log(format!("{err:#}"));
+            }
+            return;
+        }
+        if index == 27 && scope.is_none() {
+            let next = match current.as_str() {
+                "auto" => "true",
+                "true" => "false",
+                _ => "auto",
+            };
+            if let Err(err) = self.save_setting(None, 27, next) {
+                self.log(format!("{err:#}"));
+            }
             return;
         }
         if quick_cycle {
@@ -895,8 +967,33 @@ impl App {
         };
         let config = self.config.clone();
         let kind = self.pack_kind;
+        let source = self.online_source;
         self.work(WorkKind::Other, move |b| {
-            let result = b.search_content_packs(&config, &id, kind, &query, offset)?;
+            let result = match source {
+                super::state::OnlineSource::Modrinth => {
+                    b.search_content_packs(&config, &id, kind, &query, offset)?
+                }
+                super::state::OnlineSource::CurseForge => {
+                    let mc = config
+                        .root()
+                        .ok()
+                        .and_then(|r| crate::version::resolve(&r, &id).ok())
+                        .map(|rv| crate::version::base_mc_version(&rv));
+                    let class_id = match kind {
+                        crate::content_pack_service::PackKind::ResourcePack => 12,
+                        crate::content_pack_service::PackKind::ShaderPack => 6552,
+                    };
+                    crate::curseforge_search_service::search_projects(
+                        &b,
+                        &config.download_source,
+                        class_id,
+                        &query,
+                        mc.as_deref(),
+                        None,
+                        offset,
+                    )?
+                }
+            };
             let total = result.total_hits;
             let _ = b.tx.send(Message::ContentPackSearch {
                 instance: id,
@@ -915,8 +1012,75 @@ impl App {
         let config = self.config.clone();
         let kind = self.pack_kind;
         self.work(WorkKind::Download, move |b| {
-            let file = b.install_content_pack(&config, &id, kind, &project, None)?;
+            let file = if project.starts_with("cf:") {
+                let root = config.root()?;
+                let resolved = crate::version::resolve(&root, &id)?;
+                let mc = crate::version::base_mc_version(&resolved);
+                let dir = config
+                    .effective(&id)?
+                    .instance_dir(&id)?
+                    .join(kind.subdir());
+                crate::curseforge_search_service::install_cf_archive_to_dir(
+                    &b,
+                    &config.download_source,
+                    &project,
+                    &mc,
+                    &dir,
+                )?
+            } else {
+                b.install_content_pack(&config, &id, kind, &project, None)?
+            };
             Ok(tformat!("已安装 {file}", file = file))
+        });
+    }
+
+    pub(super) fn search_online_datapacks(&mut self, world: String, query: String, offset: u64) {
+        let Some(id) = self.active_instance() else {
+            return;
+        };
+        let config = self.config.clone();
+        let source = self.online_source;
+        self.work(WorkKind::Other, move |b| {
+            let result = match source {
+                super::state::OnlineSource::Modrinth => {
+                    b.search_datapacks(&config, &id, &query, offset)?
+                }
+                super::state::OnlineSource::CurseForge => {
+                    let mc = config
+                        .root()
+                        .ok()
+                        .and_then(|r| crate::version::resolve(&r, &id).ok())
+                        .map(|rv| crate::version::base_mc_version(&rv));
+                    crate::curseforge_search_service::search_projects(
+                        &b,
+                        &config.download_source,
+                        6945,
+                        &query,
+                        mc.as_deref(),
+                        None,
+                        offset,
+                    )?
+                }
+            };
+            let total = result.total_hits;
+            let _ = b.tx.send(Message::DatapackSearch {
+                instance: id,
+                world,
+                query,
+                result,
+            });
+            Ok(tformat!("找到 {total} 个数据包项目", total = total))
+        });
+    }
+
+    pub(super) fn install_online_datapack(&mut self, world: String, project: String) {
+        let Some(id) = self.active_instance() else {
+            return;
+        };
+        let config = self.config.clone();
+        self.work(WorkKind::Download, move |b| {
+            let file = b.install_online_datapack(&config, &id, &world, &project)?;
+            Ok(tformat!("已安装数据包 {file}", file = file))
         });
     }
 
@@ -1010,6 +1174,18 @@ impl App {
                         )
                     }
                 }));
+            }
+            5 => {
+                self.editor = Some(Editor::new(
+                    EditKind::ExportLauncherConfig,
+                    "launcher-backup.json",
+                ));
+            }
+            6 => {
+                self.editor = Some(Editor::new(
+                    EditKind::ImportLauncherConfig,
+                    "launcher-backup.json",
+                ));
             }
             _ => {}
         }
@@ -1115,19 +1291,6 @@ impl App {
                     self.work(WorkKind::Other, move |b| {
                         crate::instances::clone_instance(&config, &id, &target, &b.control)?;
                         Ok(tformat!("实例已复制：{target}", target = target))
-                    });
-                    Ok(())
-                } else {
-                    Err(anyhow::anyhow!("未选择实例"))
-                }
-            }
-            EditKind::ExportPack => {
-                if let Some(id) = self.editor_instance.clone() {
-                    let config = self.config.clone();
-                    let path = PathBuf::from(editor.text.trim_matches('"'));
-                    self.work(WorkKind::Other, move |b| {
-                        b.export_pack(&config, &id, &path)?;
-                        Ok(tformat!("导出完成：{}", path.display()))
                     });
                     Ok(())
                 } else {
@@ -1433,6 +1596,73 @@ impl App {
                 }
                 Ok(())
             }
+            EditKind::InstanceDescription => {
+                if let Some(id) = self.editor_instance.take() {
+                    crate::instances::set_description(&self.config, &id, &editor.text).map(|()| {
+                        self.instance_metas = crate::instances::metadata_map(&self.config);
+                    })
+                } else {
+                    Ok(())
+                }
+            }
+            EditKind::GameDirAlias(idx) => {
+                let alias = editor.text.trim().to_owned();
+                if !alias.is_empty() {
+                    let mut dirs = self.config.effective_game_dirs();
+                    if let Some(entry) = dirs.get_mut(idx) {
+                        entry.label = alias;
+                        let mut candidate = self.config.clone();
+                        candidate.game_dirs = dirs;
+                        return match candidate.save() {
+                            Ok(()) => {
+                                self.config = candidate;
+                                self.log(tr("目录别名已更新"));
+                            }
+                            Err(e) => {
+                                self.log(format!("{e:#}"));
+                                self.editor = Some(editor);
+                            }
+                        };
+                    }
+                }
+                Ok(())
+            }
+            EditKind::DatapackQuery => {
+                if let Some((world, _, _)) = &self.world_datapacks {
+                    let world = world.clone();
+                    self.search_online_datapacks(world, editor.text.trim().to_owned(), 0);
+                }
+                Ok(())
+            }
+            EditKind::ExportWizardField(field_idx) => {
+                if let Some(wizard) = &mut self.export_wizard {
+                    let val = editor.text.trim().to_owned();
+                    match field_idx {
+                        0 => wizard.options.pack_name = val,
+                        1 => wizard.options.version_id = val,
+                        2 => wizard.output_path = val,
+                        _ => {}
+                    }
+                }
+                Ok(())
+            }
+            EditKind::ExportLauncherConfig => {
+                let path = PathBuf::from(editor.text.trim());
+                self.config
+                    .export_to_file(&path)
+                    .map(|()| self.log(tformat!("全局设置已导出至：{}", path.display())))
+            }
+            EditKind::ImportLauncherConfig => {
+                let path = PathBuf::from(editor.text.trim());
+                crate::config::Config::import_from_file(&path).and_then(|imported| {
+                    imported.save()?;
+                    self.config = imported;
+                    crate::localization::set(&self.config.language);
+                    self.refresh_local_instances();
+                    self.log(tr("全局设置已导入并生效"));
+                    Ok(())
+                })
+            }
         };
 
         if let Err(e) = result {
@@ -1476,6 +1706,8 @@ pub(super) enum PaletteAction {
     DeviceLogin,
     OpenLanguagePicker,
     OpenDownloadSourcePicker,
+    OpenGameDirPicker,
+    ToggleHiddenInstances,
     LaunchInstance(String),
     ManageInstance(String),
 }
@@ -1512,8 +1744,16 @@ impl App {
         items.push((tr("微软设备码登录").into(), PaletteAction::DeviceLogin));
         items.push((tr("切换界面语言").into(), PaletteAction::OpenLanguagePicker));
         items.push((
-            tr("切换下载源 (BMCLAPI / 官方源)").into(),
+            tr("切换下载源 (Auto / BMCLAPI / 官方源)").into(),
             PaletteAction::OpenDownloadSourcePicker,
+        ));
+        items.push((
+            tr("切换或添加 .minecraft 游戏目录").into(),
+            PaletteAction::OpenGameDirPicker,
+        ));
+        items.push((
+            tr("显示 / 隐藏归档实例").into(),
+            PaletteAction::ToggleHiddenInstances,
         ));
         for id in &self.local {
             let name = self.names.get(id).cloned().unwrap_or_else(|| id.clone());
@@ -1557,6 +1797,17 @@ impl App {
                 self.settings_cat = 2;
                 self.focus = PaneFocus::Right;
                 self.edit_or_toggle_setting(None, 11, false);
+            }
+            PaletteAction::OpenGameDirPicker => {
+                self.switch_page(PrimaryPage::Settings);
+                self.settings_cat = 3;
+                self.focus = PaneFocus::Right;
+                self.edit_or_toggle_setting(None, 3, false);
+            }
+            PaletteAction::ToggleHiddenInstances => {
+                self.show_hidden_instances = !self.show_hidden_instances;
+                self.restore_instance_selection();
+                self.sync_selection_to_managed();
             }
             PaletteAction::LaunchInstance(id) => self.launch_instance(id),
             PaletteAction::ManageInstance(id) => {

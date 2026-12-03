@@ -34,7 +34,7 @@ use state::{
 };
 use std::{
     cell::{Cell, RefCell},
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     io,
     path::PathBuf,
     sync::mpsc::{self, Receiver, Sender},
@@ -58,6 +58,7 @@ pub(in crate::ui) struct App {
     pub instance_sort: InstanceSort,
     pub instance_cat_view: InstanceCategoryView,
     pub instance_group_collapsed: [bool; 2],
+    pub show_hidden_instances: bool,
     pub managed_instance: Option<String>,
     pub wb_tab: WorkbenchTab,
     pub wb_overview_sel: usize,
@@ -68,6 +69,8 @@ pub(in crate::ui) struct App {
     pub mod_list: Vec<ModEntry>,
     pub mod_sel: usize,
     pub mod_local_query: String,
+    pub mod_status_filter: state::ModStatusFilter,
+    pub mod_selected_files: HashSet<String>,
     pub mod_removed: Option<Vec<RemovedMod>>,
     pub mod_search: Option<crate::modrinth::SearchResult>,
     pub mod_versions: Option<(String, Vec<crate::modrinth::ModVersion>)>,
@@ -83,6 +86,7 @@ pub(in crate::ui) struct App {
     pub world_list: Vec<WorldSummary>,
     pub world_sel: usize,
     pub world_datapacks: Option<(String, Vec<crate::worlds::DatapackEntry>, usize)>,
+    pub datapack_search: Option<(String, String, crate::modrinth::SearchResult, usize)>,
     pub server_list: Vec<crate::server_list_service::ServerEntry>,
     pub server_sel: usize,
     pub pending_server_name: Option<String>,
@@ -155,6 +159,8 @@ pub(in crate::ui) struct App {
     pub command_palette: Option<(Editor, usize)>,
     pub language_picker: Option<usize>,
     pub download_source_picker: Option<usize>,
+    pub game_dir_picker: Option<usize>,
+    pub export_wizard: Option<state::ExportWizardState>,
     pub confirm: Option<ConfirmModal>,
     pub help: bool,
     pub help_scroll: u16,
@@ -199,6 +205,7 @@ impl App {
             instance_sort: InstanceSort::Recent,
             instance_cat_view: InstanceCategoryView::Grouped,
             instance_group_collapsed: [false, false],
+            show_hidden_instances: false,
             managed_instance,
             wb_tab: WorkbenchTab::Overview,
             wb_overview_sel: 0,
@@ -207,6 +214,8 @@ impl App {
             mod_list: Vec::new(),
             mod_sel: 0,
             mod_local_query: String::new(),
+            mod_status_filter: state::ModStatusFilter::All,
+            mod_selected_files: HashSet::new(),
             mod_removed: None,
             mod_search: None,
             mod_versions: None,
@@ -222,6 +231,7 @@ impl App {
             world_list: Vec::new(),
             world_sel: 0,
             world_datapacks: None,
+            datapack_search: None,
             server_list: Vec::new(),
             server_sel: 0,
             pending_server_name: None,
@@ -278,6 +288,8 @@ impl App {
             command_palette: None,
             language_picker: None,
             download_source_picker: None,
+            game_dir_picker: None,
+            export_wizard: None,
             confirm: None,
             help: false,
             help_scroll: 0,
@@ -455,12 +467,14 @@ impl App {
             self.mod_versions = None;
             self.mod_removed = None;
             self.mod_local_query.clear();
+            self.mod_selected_files.clear();
             self.mod_updates_only = false;
             self.mod_sel = 0;
             self.pack_search = None;
             self.pack_removed = None;
             self.pack_sel = 0;
             self.world_datapacks = None;
+            self.datapack_search = None;
             self.world_sel = 0;
             self.sync_managed_data();
         }
@@ -503,12 +517,14 @@ impl App {
             .local
             .iter()
             .filter(|id| {
-                q.is_empty()
-                    || id.to_lowercase().contains(&q)
-                    || self
-                        .names
-                        .get(*id)
-                        .is_some_and(|name| name.to_lowercase().contains(&q))
+                (self.show_hidden_instances
+                    || !self.instance_metas.get(*id).is_some_and(|m| m.hidden))
+                    && (q.is_empty()
+                        || id.to_lowercase().contains(&q)
+                        || self
+                            .names
+                            .get(*id)
+                            .is_some_and(|name| name.to_lowercase().contains(&q)))
             })
             .collect();
         items.sort_by(|a, b| {
@@ -554,6 +570,11 @@ impl App {
         let q = self.mod_local_query.to_lowercase();
         self.mod_list
             .iter()
+            .filter(|m| match self.mod_status_filter {
+                state::ModStatusFilter::All => true,
+                state::ModStatusFilter::Enabled => m.enabled,
+                state::ModStatusFilter::Disabled => !m.enabled,
+            })
             .filter(|m| {
                 q.is_empty()
                     || m.filename.to_lowercase().contains(&q)
@@ -710,6 +731,9 @@ impl App {
             22 => c.pre_launch_command,
             23 => c.wrapper_command,
             24 => c.post_exit_command,
+            25 => c.isolation_mode,
+            26 => c.download_speed_limit_kbps.to_string(),
+            27 => c.mod_zh_prefix,
             _ => String::new(),
         }
     }
@@ -822,6 +846,17 @@ impl App {
                         self.pack_search = Some(result);
                         self.pack_removed = None;
                         self.pack_sel = 0;
+                    }
+                }
+                Message::DatapackSearch {
+                    instance,
+                    world,
+                    query,
+                    result,
+                } => {
+                    if self.active_instance().as_ref() == Some(&instance) {
+                        self.task_handoff = true;
+                        self.datapack_search = Some((world, query, result, 0));
                     }
                 }
                 Message::ModpackSearch {
@@ -1318,5 +1353,29 @@ mod tests {
         assert!(text.contains("BMCLAPI"));
         app.key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
         assert!(app.download_source_picker.is_none());
+
+        // 8. GameDirPicker & ExportWizard modals
+        app.switch_page(PrimaryPage::Settings);
+        app.settings_cat = 3;
+        app.focus = PaneFocus::Right;
+        app.settings_field_sel = 2; // index 3: 游戏目录
+        app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(app.game_dir_picker.is_some());
+        let frame = terminal.draw(|f| draw(f, &app)).unwrap();
+        let text: String = frame.buffer.content.iter().map(|c| c.symbol()).collect();
+        assert!(text.contains(".minecraft"));
+        app.key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(app.game_dir_picker.is_none());
+
+        app.switch_page(PrimaryPage::Play);
+        app.focus = PaneFocus::Right;
+        app.wb_tab = WorkbenchTab::Overview;
+        app.trigger_overview_action(8); // Export wizard
+        assert!(app.export_wizard.is_some());
+        let frame = terminal.draw(|f| draw(f, &app)).unwrap();
+        let text: String = frame.buffer.content.iter().map(|c| c.symbol()).collect();
+        assert!(text.contains("mrpack"));
+        app.key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(app.export_wizard.is_none());
     }
 }

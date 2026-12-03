@@ -4,7 +4,6 @@ use std::{
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[allow(dead_code)]
 pub(in crate::ui) enum FilePickPurpose {
     ImportModpack,
     ImportMod,
@@ -13,6 +12,7 @@ pub(in crate::ui) enum FilePickPurpose {
     LocalOptiFineJar,
     BindAccountSkin,
     ImportDatapack(String),
+    SelectGameDir,
 }
 
 impl FilePickPurpose {
@@ -25,6 +25,7 @@ impl FilePickPurpose {
             Self::LocalOptiFineJar => "选择本地 OptiFine 安装包 (.jar)",
             Self::BindAccountSkin => "选择皮肤图片 (.png)",
             Self::ImportDatapack(_) => "选择数据包文件 (.zip)",
+            Self::SelectGameDir => "选择 .minecraft 游戏目录（按 Space 选定当前目录）",
         }
     }
 
@@ -35,6 +36,7 @@ impl FilePickPurpose {
             Self::ImportContentPack | Self::ImportWorldZip | Self::ImportDatapack(_) => &["zip"],
             Self::LocalOptiFineJar => &["jar"],
             Self::BindAccountSkin => &["png"],
+            Self::SelectGameDir => &[],
         }
     }
 }

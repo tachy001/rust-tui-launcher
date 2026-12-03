@@ -222,17 +222,26 @@ mod tests {
     }
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct GameDirBookmark {
+    pub label: String,
+    pub path: PathBuf,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
     pub min_memory_mb: u32,
     pub auto_memory: bool,
     pub game_dir: PathBuf,
+    pub game_dirs: Vec<GameDirBookmark>,
     pub java: String,
     pub username: String,
     pub memory_mb: u32,
     pub download_threads: usize,
+    pub download_speed_limit_kbps: u64,
     pub isolated: bool,
+    pub isolation_mode: String,
     pub jvm_args: String,
     pub game_args: String,
     pub width: u32,
@@ -242,6 +251,7 @@ pub struct Config {
     pub microsoft_client_id: String,
     pub download_source: String,
     pub optional_pack_files: bool,
+    pub mod_zh_prefix: String,
     pub fullscreen: bool,
     pub server: String,
     pub quick_play_world: String,
@@ -261,11 +271,14 @@ impl Default for Config {
             min_memory_mb: 0,
             auto_memory: false,
             game_dir: PathBuf::from(".minecraft"),
+            game_dirs: Vec::new(),
             java: "auto".into(),
             username: "Player".into(),
             memory_mb: 2048,
             download_threads: 6,
+            download_speed_limit_kbps: 0,
             isolated: true,
+            isolation_mode: "follow".into(),
             jvm_args: String::new(),
             game_args: String::new(),
             width: 960,
@@ -275,6 +288,7 @@ impl Default for Config {
             microsoft_client_id: String::new(),
             download_source: "official".into(),
             optional_pack_files: true,
+            mod_zh_prefix: "auto".into(),
             fullscreen: false,
             server: String::new(),
             quick_play_world: String::new(),
@@ -299,6 +313,42 @@ impl Config {
             Err(error) => return Err(error).context("读取 launcher.json 失败"),
         };
         serde_json::from_slice(&bytes).context("launcher.json 格式错误")
+    }
+    pub fn should_prefix_mod_zh(&self) -> bool {
+        match self.mod_zh_prefix.as_str() {
+            "true" => true,
+            "false" => false,
+            _ => matches!(
+                crate::localization::UiLanguage::parse(&self.language),
+                Ok(crate::localization::UiLanguage::Chinese
+                    | crate::localization::UiLanguage::TraditionalChinese
+                    | crate::localization::UiLanguage::ClassicalChinese)
+            ),
+        }
+    }
+    pub fn effective_game_dirs(&self) -> Vec<GameDirBookmark> {
+        let mut out = self.game_dirs.clone();
+        if !out.iter().any(|b| b.path == self.game_dir) {
+            out.insert(
+                0,
+                GameDirBookmark {
+                    label: "默认游戏目录".into(),
+                    path: self.game_dir.clone(),
+                },
+            );
+        }
+        out
+    }
+    pub fn export_to_file(&self, path: &std::path::Path) -> Result<()> {
+        self.validate()?;
+        crate::storage::atomic_write(path, &serde_json::to_vec_pretty(self)?)?;
+        Ok(())
+    }
+    pub fn import_from_file(path: &std::path::Path) -> Result<Self> {
+        let bytes = fs::read(path).context("读取配置文件失败")?;
+        let cfg: Self = serde_json::from_slice(&bytes).context("配置文件格式错误")?;
+        cfg.validate()?;
+        Ok(cfg)
     }
     pub fn save(&self) -> Result<()> {
         self.validate()?;
@@ -347,6 +397,18 @@ impl Config {
         }
         if !(1..=16).contains(&self.download_threads) {
             bail!("并发下载线程应为 1–16");
+        }
+        if self.download_speed_limit_kbps > 10_000_000 {
+            bail!("下载限速不能超过 10000000 KB/s");
+        }
+        if !matches!(
+            self.isolation_mode.as_str(),
+            "follow" | "smart" | "all" | "off"
+        ) {
+            bail!("隔离策略应为 follow、smart、all 或 off");
+        }
+        if !matches!(self.mod_zh_prefix.as_str(), "auto" | "true" | "false") {
+            bail!("Mod 译名前缀设置应为 auto、true 或 false");
         }
         if !(320..=16384).contains(&self.width) || !(240..=16384).contains(&self.height) {
             bail!("窗口宽高超出允许范围");

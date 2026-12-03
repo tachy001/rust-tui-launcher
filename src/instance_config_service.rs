@@ -10,6 +10,7 @@ use std::{fs, path::Path};
 pub(crate) struct InstanceConfiguration {
     pub(crate) settings: Option<InstanceSettings>,
     pub(crate) force_isolated: bool,
+    pub(crate) smart_isolated: bool,
 }
 pub(crate) trait InstanceConfigSource {
     fn load(&self, id: &str) -> Result<InstanceConfiguration>;
@@ -54,9 +55,18 @@ impl InstanceConfigSource for FileInstanceConfigSource<'_> {
             None | Some(serde_json::Value::Null) => false,
             Some(value) => value.as_bool().context("实例 tuiMcIsolated 必须为布尔值")?,
         };
+        let smart_isolated = force_isolated
+            || profile.as_ref().is_some_and(|p| {
+                p.get("tuiMcPack").is_some_and(|v| !v.is_null())
+                    || p.get("type")
+                        .and_then(|v| v.as_str())
+                        .is_some_and(|t| t != "release")
+                    || !crate::instance_summary_service::detect_all_loaders(p, "").is_empty()
+            });
         Ok(InstanceConfiguration {
             settings: info.and_then(|info| info.settings),
             force_isolated,
+            smart_isolated,
         })
     }
 }
@@ -129,6 +139,12 @@ impl<'a> InstanceConfigResolver<'a> {
         crate::metadata::valid_id(id)?;
         let persisted = self.source.load(id)?;
         let mut config = self.config.clone();
+        match config.isolation_mode.as_str() {
+            "smart" => config.isolated = persisted.smart_isolated,
+            "all" => config.isolated = true,
+            "off" => config.isolated = false,
+            _ => {}
+        }
         for settings in persisted
             .settings
             .iter()
@@ -182,6 +198,7 @@ mod tests {
             Ok(InstanceConfiguration {
                 settings: self.0.settings.clone(),
                 force_isolated: self.0.force_isolated,
+                smart_isolated: self.0.smart_isolated,
             })
         }
     }
@@ -200,6 +217,7 @@ mod tests {
                 ..Default::default()
             }),
             force_isolated: false,
+            smart_isolated: false,
         });
         config.instances.insert(
             "test".into(),
@@ -257,6 +275,7 @@ mod tests {
                 serde_json::from_str(r#"{"auto_memory":false,"memory_mb":3072}"#).unwrap(),
             ),
             force_isolated: false,
+            smart_isolated: false,
         });
         let inherited = InstanceConfigResolver::new(&config, &source)
             .resolve("test")

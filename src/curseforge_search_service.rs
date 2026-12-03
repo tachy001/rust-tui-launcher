@@ -233,6 +233,52 @@ fn resolve_download_url(backend: &Backend, file: &ModFile) -> Result<String> {
     )
 }
 
+pub fn install_cf_archive_to_dir(
+    backend: &Backend,
+    source: &str,
+    project_id: &str,
+    mc_version: &str,
+    target_dir: &std::path::Path,
+) -> Result<String> {
+    let cf_id: u64 = project_id
+        .strip_prefix("cf:")
+        .unwrap_or(project_id)
+        .parse()
+        .with_context(|| format!("无效的 CurseForge 项目 ID：{project_id}"))?;
+    let mut path = format!(
+        "/v1/mods/{cf_id}/files?pageSize=20&gameVersion={}",
+        encode_query_component(mc_version)
+    );
+    let mut val = cf_get_json(backend, source, &path)?;
+    if val["data"].as_array().is_none_or(|a| a.is_empty()) {
+        path = format!("/v1/mods/{cf_id}/files?pageSize=20");
+        val = cf_get_json(backend, source, &path)?;
+    }
+    let dummy_target = Target {
+        minecraft: mc_version.to_owned(),
+        loader: String::new(),
+    };
+    let chosen = val["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find_map(|item| parse_file_as_version(cf_id, item, &dummy_target))
+        .context("CurseForge 上没有可用的文件")?;
+    let file = chosen.files.first().context("CurseForge 版本缺少文件")?;
+    valid_id(&file.filename)?;
+    fs::create_dir_all(target_dir)?;
+    let dest = target_dir.join(&file.filename);
+    let url = resolve_download_url(backend, file)?;
+    backend.downloader().fetch(&Download {
+        url,
+        dest,
+        sha1: file.hashes.get("sha1").cloned(),
+        size: (file.size > 0).then_some(file.size),
+        alternatives: vec![],
+    })?;
+    Ok(file.filename.clone())
+}
+
 pub fn install_cf_mod(
     backend: &Backend,
     config: &Config,
@@ -270,8 +316,14 @@ pub fn install_cf_mod(
             versions.into_iter().next().context("没有兼容的文件版本")?
         };
         let file = chosen.files.first().context("CurseForge 版本缺少文件")?;
-        valid_id(&file.filename)?;
-        let dest = mods_dir.join(&file.filename);
+        let target_filename = crate::mod_translations::prefixed_mod_filename(
+            config.should_prefix_mod_zh(),
+            &pid,
+            &chosen.name,
+            &file.filename,
+        );
+        valid_id(&target_filename)?;
+        let dest = mods_dir.join(&target_filename);
         let sha1 = file.hashes.get("sha1").cloned();
         if !(dest.is_file()
             && sha1.as_deref().is_some_and(|h| {
