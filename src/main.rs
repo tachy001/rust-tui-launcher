@@ -1,3 +1,4 @@
+mod account_import_service;
 mod account_service;
 mod account_session_service;
 mod accounts;
@@ -27,6 +28,7 @@ mod fabric_check;
 mod forge;
 mod forge_installer_service;
 mod game_java_service;
+mod gpu_service;
 mod installation_service;
 mod installer_archive;
 mod installer_java_service;
@@ -58,9 +60,12 @@ mod loader_output_service;
 mod loader_profile_service;
 mod logging_service;
 mod logs;
+mod mc_news_service;
+mod mcp_service;
 mod memory_allocation_service;
 mod memory_service;
 mod minecraft_profile_service;
+mod mirror_ping_service;
 #[macro_use]
 mod localization;
 // Uses the localization macros declared above.
@@ -92,6 +97,7 @@ mod process_tree_service;
 mod publication_service;
 mod runtime_repository;
 mod runtime_service;
+mod screenshot_service;
 mod self_update_service;
 mod server_list_service;
 mod skin_service;
@@ -113,6 +119,8 @@ mod yggdrasil_service;
 use anyhow::Result;
 fn main() -> Result<()> {
     self_update_service::cleanup_old_executable();
+    let raw_args: Vec<String> = std::env::args().skip(1).collect();
+    paths::init_portable_from_args(&raw_args);
     let config = config::Config::load()?;
-    cli::run(config, std::env::args().skip(1).collect())
+    cli::run(config, raw_args)
 }

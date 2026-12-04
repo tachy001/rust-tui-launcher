@@ -22,6 +22,7 @@ pub struct InstanceSettings {
     pub pre_launch_command: Option<String>,
     pub wrapper_command: Option<String>,
     pub post_exit_command: Option<String>,
+    pub prefer_discrete_gpu: Option<bool>,
 }
 #[cfg(test)]
 mod tests {
@@ -262,6 +263,8 @@ pub struct Config {
     pub pre_launch_command: String,
     pub wrapper_command: String,
     pub post_exit_command: String,
+    pub proxy_url: String,
+    pub prefer_discrete_gpu: bool,
     #[serde(skip)]
     pub(crate) active_profile: Option<(String, serde_json::Value)>,
 }
@@ -270,7 +273,7 @@ impl Default for Config {
         Self {
             min_memory_mb: 0,
             auto_memory: false,
-            game_dir: PathBuf::from(".minecraft"),
+            game_dir: crate::paths::default_game_dir(),
             game_dirs: Vec::new(),
             java: "auto".into(),
             username: "Player".into(),
@@ -299,13 +302,16 @@ impl Default for Config {
             pre_launch_command: String::new(),
             wrapper_command: String::new(),
             post_exit_command: String::new(),
+            proxy_url: String::new(),
+            prefer_discrete_gpu: true,
             active_profile: None,
         }
     }
 }
 impl Config {
     pub fn load() -> Result<Self> {
-        let bytes = match fs::read("launcher.json") {
+        let path = crate::paths::launcher_config_path();
+        let bytes = match fs::read(&path) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 return Ok(Self::default())
@@ -352,10 +358,8 @@ impl Config {
     }
     pub fn save(&self) -> Result<()> {
         self.validate()?;
-        crate::storage::atomic_write(
-            std::path::Path::new("launcher.json"),
-            &serde_json::to_vec_pretty(self)?,
-        )?;
+        let path = crate::paths::launcher_config_path();
+        crate::storage::atomic_write(&path, &serde_json::to_vec_pretty(self)?)?;
         Ok(())
     }
     pub fn validate(&self) -> Result<()> {
@@ -377,6 +381,15 @@ impl Config {
         crate::language_service::GameLanguage::parse(&self.game_language)?;
         crate::launch_options::QuickPlayTarget::from_config(self)?;
         crate::sources::validate(&self.download_source)?;
+        let proxy = self.proxy_url.trim();
+        if !proxy.is_empty() {
+            let parsed = reqwest::Url::parse(proxy)
+                .context("代理地址格式无效，应为 http://host:port 或 https://host:port")?;
+            if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+                bail!("代理地址应为有效的 http:// 或 https:// 地址，留空表示不使用代理");
+            }
+            reqwest::Proxy::all(proxy).context("无效的 HTTP/HTTPS 代理配置")?;
+        }
         if self.username.is_empty()
             || self.username.len() > 16
             || !self

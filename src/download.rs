@@ -20,6 +20,35 @@ use std::{
 };
 
 pub(crate) static GLOBAL_SPEED_LIMIT_BPS: AtomicU64 = AtomicU64::new(0);
+static GLOBAL_PROXY_URL: OnceLock<Mutex<String>> = OnceLock::new();
+
+pub(crate) fn set_global_proxy(proxy_url: &str) {
+    let store = GLOBAL_PROXY_URL.get_or_init(|| Mutex::new(String::new()));
+    if let Ok(mut guard) = store.lock() {
+        *guard = proxy_url.trim().to_owned();
+    }
+}
+
+pub(crate) fn apply_proxy(
+    builder: reqwest::blocking::ClientBuilder,
+    proxy_url: Option<&str>,
+) -> Result<reqwest::blocking::ClientBuilder> {
+    let explicit = proxy_url.map(str::trim).filter(|s| !s.is_empty());
+    let chosen = match explicit {
+        Some(p) => p.to_owned(),
+        None => GLOBAL_PROXY_URL
+            .get_or_init(|| Mutex::new(String::new()))
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default(),
+    };
+    if chosen.is_empty() {
+        Ok(builder)
+    } else {
+        let proxy = reqwest::Proxy::all(&chosen).context("无效的 HTTP/HTTPS 代理配置")?;
+        Ok(builder.proxy(proxy))
+    }
+}
 
 fn throttle_download(bytes: usize, control: &TaskControl) -> Result<()> {
     let limit = GLOBAL_SPEED_LIMIT_BPS.load(Ordering::Relaxed);

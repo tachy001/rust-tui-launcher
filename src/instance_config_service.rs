@@ -124,6 +124,9 @@ impl InstanceSettings {
         if let Some(cmd) = &self.post_exit_command {
             config.post_exit_command = cmd.clone();
         }
+        if let Some(dgpu) = self.prefer_discrete_gpu {
+            config.prefer_discrete_gpu = dgpu;
+        }
     }
 }
 

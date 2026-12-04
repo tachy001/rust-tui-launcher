@@ -1,7 +1,81 @@
 use std::path::{Path, PathBuf};
+use std::sync::{OnceLock, RwLock};
+
+static PORTABLE_ROOT: OnceLock<RwLock<Option<PathBuf>>> = OnceLock::new();
+
+fn portable_store() -> &'static RwLock<Option<PathBuf>> {
+    PORTABLE_ROOT.get_or_init(|| RwLock::new(None))
+}
+
+/// Initialize portable mode if `--portable` is passed, `TUI_MC_PORTABLE` is set,
+/// or a `tui-mc-portable` / `.tui-mc-portable` marker exists next to the executable.
+pub fn init_portable_from_args(args: &[String]) {
+    let explicit = args.iter().any(|a| a == "--portable")
+        || std::env::var_os("TUI_MC_PORTABLE").is_some_and(|v| !v.is_empty());
+    let root = if explicit {
+        default_portable_root()
+    } else if !cfg!(test) {
+        marker_portable_root()
+    } else {
+        None
+    };
+    if let Some(dir) = root {
+        if let Ok(mut guard) = portable_store().write() {
+            *guard = Some(dir);
+        }
+    }
+}
+
+fn default_portable_root() -> Option<PathBuf> {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(parent) = exe.parent() {
+            return Some(parent.join("tui-mc-portable"));
+        }
+    }
+    std::env::current_dir()
+        .ok()
+        .map(|d| d.join("tui-mc-portable"))
+}
+
+fn marker_portable_root() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let parent = exe.parent()?;
+    let dir = parent.join("tui-mc-portable");
+    let marker = parent.join(".tui-mc-portable");
+    if dir.is_dir() || marker.is_file() {
+        Some(dir)
+    } else {
+        None
+    }
+}
+
+pub fn is_portable() -> bool {
+    portable_root().is_some()
+}
+
+pub fn portable_root() -> Option<PathBuf> {
+    portable_store().read().ok().and_then(|g| g.clone())
+}
+
+pub fn launcher_config_path() -> PathBuf {
+    match portable_root() {
+        Some(root) => root.join("launcher.json"),
+        None => PathBuf::from("launcher.json"),
+    }
+}
+
+pub fn default_game_dir() -> PathBuf {
+    match portable_root() {
+        Some(root) => root.join(".minecraft"),
+        None => PathBuf::from(".minecraft"),
+    }
+}
 
 pub(crate) fn data_dir() -> PathBuf {
-    PathBuf::from(".tui-mc")
+    match portable_root() {
+        Some(root) => root.join(".tui-mc"),
+        None => PathBuf::from(".tui-mc"),
+    }
 }
 
 pub(crate) fn metadata_cache_dir() -> PathBuf {
@@ -59,5 +133,13 @@ mod tests {
             for_java(Path::new(r"\\?\UNC\server\share\游戏")),
             PathBuf::from(r"\\server\share\游戏")
         );
+    }
+
+    #[test]
+    fn portable_paths_default_to_relative_when_inactive() {
+        assert!(!is_portable());
+        assert_eq!(launcher_config_path(), PathBuf::from("launcher.json"));
+        assert_eq!(default_game_dir(), PathBuf::from(".minecraft"));
+        assert_eq!(data_dir(), PathBuf::from(".tui-mc"));
     }
 }

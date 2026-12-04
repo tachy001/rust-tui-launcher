@@ -30,6 +30,7 @@ const DATA_DIRS: &[&str] = &[
     "xaero",
     "saves",
     "screenshots",
+    "schematics",
 ];
 const DATA_FILES: &[&str] = &[
     "options.txt",
@@ -369,6 +370,9 @@ pub(crate) fn override_state(
         if local.post_exit_command.is_some() {
             merged.post_exit_command = local.post_exit_command.clone();
         }
+        if local.prefer_discrete_gpu.is_some() {
+            merged.prefer_discrete_gpu = local.prefer_discrete_gpu;
+        }
     }
     Ok((merged, persisted.force_isolated))
 }
@@ -391,6 +395,7 @@ fn clear_field_in(settings: &mut crate::config::InstanceSettings, index: usize) 
         22 => settings.pre_launch_command = None,
         23 => settings.wrapper_command = None,
         24 => settings.post_exit_command = None,
+        29 => settings.prefer_discrete_gpu = None,
         _ => {}
     }
 }

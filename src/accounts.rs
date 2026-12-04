@@ -91,7 +91,8 @@ pub struct Accounts {
 }
 impl Accounts {
     pub fn load() -> Result<Self> {
-        Self::read(Path::new(".tui-mc/accounts.json"))
+        let path = crate::paths::data_dir().join("accounts.json");
+        Self::read(&path)
     }
     fn read(path: &Path) -> Result<Self> {
         let bytes = match fs::read(path) {
@@ -118,10 +119,8 @@ impl Accounts {
         Ok(accounts)
     }
     pub fn save(&self) -> Result<()> {
-        atomic_write(
-            Path::new(".tui-mc/accounts.json"),
-            &serde_json::to_vec_pretty(self)?,
-        )
+        let path = crate::paths::data_dir().join("accounts.json");
+        atomic_write(&path, &serde_json::to_vec_pretty(self)?)
     }
     pub fn active(&self) -> Option<&Account> {
         self.active

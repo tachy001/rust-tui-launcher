@@ -76,6 +76,7 @@ pub enum Message {
         crash_summary: Option<String>,
     },
     LanWorlds(Vec<crate::lan_share_service::LanWorld>),
+    MirrorPingResults(Vec<crate::mirror_ping_service::MirrorPingResult>),
     YggProfiles {
         api_root: String,
         access_token: String,
@@ -119,17 +120,20 @@ pub struct Backend {
 }
 impl Backend {
     pub fn new(tx: Sender<Message>) -> Result<Self> {
-        Ok(Self {
-            retry: Default::default(),
-            client: Client::builder()
+        let builder = crate::download::apply_proxy(
+            Client::builder()
                 .connect_timeout(Duration::from_secs(20))
                 .timeout(Duration::from_secs(90))
                 .user_agent(concat!(
                     env!("CARGO_PKG_NAME"),
                     "/",
                     env!("CARGO_PKG_VERSION")
-                ))
-                .build()?,
+                )),
+            None,
+        )?;
+        Ok(Self {
+            retry: Default::default(),
+            client: builder.build()?,
             tx,
             control: TaskControl::default(),
             source: "official".into(),
@@ -867,6 +871,13 @@ impl Backend {
         };
         let environment = crate::java_environment_service::JavaEnvironment;
         let removed = environment.apply(&mut command);
+        if let Some(gpu_notice) = crate::gpu_service::apply_discrete_gpu_preference(
+            &mut command,
+            &runtime.path,
+            config.prefer_discrete_gpu,
+        ) {
+            self.log(gpu_notice);
+        }
         command
             .env("INST_ID", id)
             .env("INST_NAME", id)

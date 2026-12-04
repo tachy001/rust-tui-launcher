@@ -34,11 +34,47 @@ pub enum YggdrasilAuthOutcome {
     },
 }
 
+pub struct PresetAuthServer {
+    pub name: &'static str,
+    pub url: &'static str,
+    pub description: &'static str,
+}
+
+pub const PRESET_AUTH_SERVERS: &[PresetAuthServer] = &[
+    PresetAuthServer {
+        name: "LittleSkin",
+        url: "https://littleskin.cn/api/yggdrasil",
+        description: "国内主流第三方皮肤站，支持角色管理与披风",
+    },
+    PresetAuthServer {
+        name: "MUA 高校联盟皮肤站",
+        url: "https://skin.mualliance.ltd/api/yggdrasil",
+        description: "Minecraft 高校联盟联合外置认证服务端",
+    },
+    PresetAuthServer {
+        name: "SJMC 皮肤站",
+        url: "https://skin.mc.sjtu.cn/api/yggdrasil",
+        description: "上海交通大学 Minecraft 社皮肤站端点",
+    },
+    PresetAuthServer {
+        name: "Ely.by",
+        url: "https://authserver.ely.by/api/authlib-injector",
+        description: "国际常用公开 Yggdrasil 皮肤与认证服务",
+    },
+];
+
 pub fn normalize_server_url(raw: &str) -> Result<String> {
     let trimmed = raw.trim().trim_end_matches('/');
     if trimmed.is_empty() {
         bail!("外置登录服务器地址不能为空");
     }
+    let trimmed = match trimmed.to_ascii_lowercase().as_str() {
+        "littleskin" => "https://littleskin.cn/api/yggdrasil",
+        "mua" => "https://skin.mualliance.ltd/api/yggdrasil",
+        "sjmc" => "https://skin.mc.sjtu.cn/api/yggdrasil",
+        "ely" => "https://authserver.ely.by/api/authlib-injector",
+        _ => trimmed,
+    };
     let with_scheme = if trimmed.contains("://") {
         trimmed.to_owned()
     } else {
@@ -275,8 +311,8 @@ pub fn commit_yggdrasil_account(
 }
 
 pub fn ensure_authlib_injector_jar(client: &Client, source: &str) -> Result<PathBuf> {
-    let dir = Path::new(".tui-mc/cache/authlib-injector");
-    fs::create_dir_all(dir)?;
+    let dir = crate::paths::data_dir().join("cache/authlib-injector");
+    fs::create_dir_all(&dir)?;
     let jar_path = dir.join("authlib-injector.jar");
     let meta_urls = crate::sources::urls(
         "https://authlib-injector.yushi.moe/artifact/latest.json",

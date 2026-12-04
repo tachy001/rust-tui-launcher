@@ -160,6 +160,11 @@ fn parse(mut config: Config, raw: Vec<String>) -> Result<Options> {
                 minimum_override = Some(config.min_memory_mb);
             }
             "--source" => config.download_source = iter.next().context("--source 缺少值")?,
+            "--proxy" => config.proxy_url = iter.next().context("--proxy 缺少代理地址")?,
+            "--no-proxy" => config.proxy_url.clear(),
+            "--portable" => {}
+            "--dgpu" => config.prefer_discrete_gpu = true,
+            "--no-dgpu" => config.prefer_discrete_gpu = false,
             "--ui-language" => {
                 config.language = iter.next().context("--ui-language 缺少语言代码")?
             }
@@ -290,12 +295,17 @@ pub fn run(config: Config, raw: Vec<String>) -> Result<()> {
         args,
         snapshots,
     } = parse(config, raw)?;
+    crate::download::set_global_proxy(&config.proxy_url);
     if args.is_empty() {
         return ui::run(config);
     }
     if matches!(args[0].as_str(), "help" | "--help" | "-h") {
         println!("{HELP}");
         return Ok(());
+    }
+    if args[0] == "mcp" {
+        exact(&args, 1)?;
+        return crate::mcp_service::serve_stdio(&config);
     }
     match args[0].as_str() {
         "world" if args.get(2).is_some_and(|action| action == "list") => {
@@ -551,7 +561,7 @@ pub fn run(config: Config, raw: Vec<String>) -> Result<()> {
                     println!("已清理 {count} 个元数据缓存文件");
                 }
                 "stats" => {
-                    let dir = std::path::Path::new(".tui-mc/cache/metadata");
+                    let dir = crate::paths::metadata_cache_dir().join("metadata");
                     let mut count = 0usize;
                     let mut bytes = 0u64;
                     if let Ok(rd) = std::fs::read_dir(dir) {
@@ -567,6 +577,36 @@ pub fn run(config: Config, raw: Vec<String>) -> Result<()> {
                     println!("元数据缓存：{count} 个文件，共 {bytes} 字节");
                 }
                 _ => bail!("用法：cache clear | stats"),
+            }
+            return Ok(());
+        }
+        "ping-sources" => {
+            let as_json = args.len() == 2 && args[1] == "--json";
+            if !as_json {
+                exact(&args, 1)?;
+            }
+            let control = TaskControl::default();
+            let results = crate::mirror_ping_service::ping_all(&control)?;
+            let recommended = crate::mirror_ping_service::recommended_source(&results);
+            if as_json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "recommended": recommended,
+                        "results": results,
+                    }))?
+                );
+            } else {
+                for r in &results {
+                    match (r.latency_ms, &r.error) {
+                        (Some(ms), _) => println!("✓ {:<20} {:>4} ms  ({})", r.name, ms, r.url),
+                        (None, Some(err)) => {
+                            println!("× {:<20} 失败: {}  ({})", r.name, err, r.url)
+                        }
+                        (None, None) => println!("× {:<20} 不可用", r.name),
+                    }
+                }
+                println!("推荐下载源：{recommended}");
             }
             return Ok(());
         }
@@ -752,16 +792,46 @@ pub fn run(config: Config, raw: Vec<String>) -> Result<()> {
             };
             return Ok(());
         }
-        "resourcepacks" | "shaderpacks"
+        "screenshots" => {
+            let id = args
+                .get(1)
+                .context("用法：screenshots <实例> list | remove <文件名>")?;
+            match args.get(2).map(String::as_str) {
+                Some("list") => {
+                    exact(&args, 3)?;
+                    for shot in crate::screenshot_service::list_screenshots(&config, id)? {
+                        let dim = shot
+                            .dimensions
+                            .map(|(w, h)| format!("{w}x{h}"))
+                            .unwrap_or_else(|| "-".into());
+                        println!(
+                            "{} · {} · {}",
+                            shot.filename,
+                            dim,
+                            crate::worlds::format_bytes(shot.size)
+                        );
+                    }
+                }
+                Some("remove") => {
+                    exact(&args, 4)?;
+                    let backup =
+                        crate::screenshot_service::remove_screenshot(&config, id, &args[3])?;
+                    println!("已移出截图，备份：{}", backup.display());
+                }
+                _ => bail!("用法：screenshots <实例> list | remove <文件名>"),
+            }
+            return Ok(());
+        }
+        "resourcepacks" | "shaderpacks" | "schematics"
             if !args
                 .get(2)
                 .is_some_and(|a| matches!(a.as_str(), "search" | "download")) =>
         {
             use crate::content_pack_service::{self, PackKind};
-            let kind = if args[0] == "resourcepacks" {
-                PackKind::ResourcePack
-            } else {
-                PackKind::ShaderPack
+            let kind = match args[0].as_str() {
+                "resourcepacks" => PackKind::ResourcePack,
+                "shaderpacks" => PackKind::ShaderPack,
+                _ => PackKind::Schematic,
             };
             let id = args.get(1).context("未指定实例")?;
             let action = args.get(2).map(String::as_str).unwrap_or("list");
@@ -871,6 +941,13 @@ pub fn run(config: Config, raw: Vec<String>) -> Result<()> {
                     crate::skin_service::save_offline_skin(uuid, Path::new(&args[2]))?;
                     println!("已为账户 {} 绑定皮肤：{}", active.name, args[2]);
                 }
+                "import" => {
+                    exact(&args, 3)?;
+                    let summary = crate::account_import_service::import_accounts_from_file(
+                        Path::new(&args[2]),
+                    )?;
+                    println!("{}", summary.format_report());
+                }
                 "yggdrasil" => {
                     if args.len() < 4 {
                         bail!("用法：account yggdrasil <服务器地址> <账号> [--profile <角色名>]");
@@ -961,15 +1038,7 @@ pub fn run(config: Config, raw: Vec<String>) -> Result<()> {
                     let dir = config.effective(&args[1])?.instance_dir(&args[1])?;
                     let level = dir.join("saves").join(&args[3]).join("level.dat");
                     let info = crate::world_nbt_service::read_level_dat(&level)?;
-                    println!(
-                        "存档：{} · MC={} · 模式={:?} · 极限={} · 作弊={:?} · 种子={:?}",
-                        info.level_name,
-                        info.mc_version,
-                        info.game_type,
-                        info.hardcore,
-                        info.allow_commands,
-                        info.seed
-                    );
+                    println!("{}", info.format_details(&args[3]));
                 } else {
                     exact(&args, 5)?;
                     match args[2].as_str() {
@@ -1191,6 +1260,19 @@ pub fn run(config: Config, raw: Vec<String>) -> Result<()> {
                     &backend.control,
                 )?;
                 println!("{msg}");
+            }
+            "news" => {
+                if args.len() == 2 {
+                    println!(
+                        "{}",
+                        crate::mc_news_service::fetch_patch_note_text(&backend.client, &args[1])?
+                    );
+                } else {
+                    exact(&args, 1)?;
+                    for entry in crate::mc_news_service::list_recent_notes(&backend.client, 10)? {
+                        println!("[{}] {} · {}", entry.kind, entry.version, entry.title);
+                    }
+                }
             }
             "fabric" | "quilt" => {
                 let (pos, target) = extract_target(&args[1..])?;

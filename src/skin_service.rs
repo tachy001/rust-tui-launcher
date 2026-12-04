@@ -16,6 +16,11 @@ pub type Avatar8x8 = [[[u8; 3]; 8]; 8];
 
 /// Decode an 8-bit RGB/RGBA/Indexed PNG into RGBA pixels without external image crates.
 pub fn decode_skin_png(bytes: &[u8]) -> Result<SkinImage> {
+    decode_png_max(bytes, 2048)
+}
+
+/// Decode an 8-bit RGB/RGBA/Indexed PNG up to `max_dim` pixels per side.
+pub fn decode_png_max(bytes: &[u8], max_dim: u32) -> Result<SkinImage> {
     const SIG: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
     if bytes.len() < 8 || &bytes[..8] != SIG {
         bail!("不是有效的 PNG 图片");
@@ -47,7 +52,7 @@ pub fn decode_skin_png(bytes: &[u8]) -> Result<SkinImage> {
                 height = u32::from_be_bytes([data[4], data[5], data[6], data[7]]);
                 let bit_depth = data[8];
                 color_type = data[9];
-                if width == 0 || height == 0 || width > 2048 || height > 2048 {
+                if width == 0 || height == 0 || width > max_dim || height > max_dim {
                     bail!("PNG 尺寸超出支持范围");
                 }
                 if bit_depth != 8 || !matches!(color_type, 2 | 3 | 6) {
@@ -216,8 +221,8 @@ pub fn save_offline_skin(uuid: &str, png_path: &Path) -> Result<()> {
     if skin.width < 64 || skin.height < 32 {
         bail!("无效的 Minecraft 皮肤尺寸");
     }
-    let dir = Path::new(".tui-mc/skins");
-    fs::create_dir_all(dir)?;
+    let dir = crate::paths::data_dir().join("skins");
+    fs::create_dir_all(&dir)?;
     crate::storage::atomic_write(&dir.join(format!("{uuid}.png")), &bytes)
 }
 
@@ -226,7 +231,9 @@ pub fn load_cached_avatar(key: &str) -> Option<Avatar8x8> {
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
         .collect();
-    let path = Path::new(".tui-mc/cache/avatars").join(format!("{safe}.png"));
+    let path = crate::paths::data_dir()
+        .join("cache/avatars")
+        .join(format!("{safe}.png"));
     let bytes = fs::read(path).ok()?;
     let skin = decode_skin_png(&bytes).ok()?;
     extract_avatar_8x8(&skin).ok()
@@ -239,7 +246,9 @@ pub fn account_avatar_or_default(
     if let Some(acc) = account {
         let uuid = acc.id.strip_prefix("offline:").unwrap_or(&acc.profile_uuid);
         if !uuid.is_empty() {
-            let skin_path = Path::new(".tui-mc/skins").join(format!("{uuid}.png"));
+            let skin_path = crate::paths::data_dir()
+                .join("skins")
+                .join(format!("{uuid}.png"));
             if let Ok(bytes) = fs::read(&skin_path) {
                 if let Ok(skin) = decode_skin_png(&bytes) {
                     if let Ok(avatar) = extract_avatar_8x8(&skin) {
@@ -282,7 +291,9 @@ pub fn account_avatar_or_default(
 }
 
 pub fn sync_instance_offline_skin(game_dir: &Path, username: &str, uuid: &str) -> Result<bool> {
-    let src = Path::new(".tui-mc/skins").join(format!("{uuid}.png"));
+    let src = crate::paths::data_dir()
+        .join("skins")
+        .join(format!("{uuid}.png"));
     if !src.is_file() {
         return Ok(false);
     }

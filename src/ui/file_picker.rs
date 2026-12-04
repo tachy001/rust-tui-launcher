@@ -8,9 +8,11 @@ pub(in crate::ui) enum FilePickPurpose {
     ImportModpack,
     ImportMod,
     ImportContentPack,
+    ImportSchematic,
     ImportWorldZip,
     LocalOptiFineJar,
     BindAccountSkin,
+    ImportAccounts,
     ImportDatapack(String),
     SelectGameDir,
 }
@@ -21,9 +23,11 @@ impl FilePickPurpose {
             Self::ImportModpack => "选择整合包文件 (.mrpack / .zip)",
             Self::ImportMod => "选择 Mod 文件 (.jar / .litemod / .zip)",
             Self::ImportContentPack => "选择资源包或光影包 (.zip)",
+            Self::ImportSchematic => "选择原理图文件 (.litematic / .schem / .nbt)",
             Self::ImportWorldZip => "选择存档压缩包 (.zip)",
             Self::LocalOptiFineJar => "选择本地 OptiFine 安装包 (.jar)",
             Self::BindAccountSkin => "选择皮肤图片 (.png)",
+            Self::ImportAccounts => "选择外部启动器账户文件 (accounts.json)",
             Self::ImportDatapack(_) => "选择数据包文件 (.zip)",
             Self::SelectGameDir => "选择 .minecraft 游戏目录（按 Space 选定当前目录）",
         }
@@ -34,8 +38,10 @@ impl FilePickPurpose {
             Self::ImportModpack => &["mrpack", "zip"],
             Self::ImportMod => &["jar", "litemod", "zip"],
             Self::ImportContentPack | Self::ImportWorldZip | Self::ImportDatapack(_) => &["zip"],
+            Self::ImportSchematic => &["litematic", "schem", "schematic", "nbt"],
             Self::LocalOptiFineJar => &["jar"],
             Self::BindAccountSkin => &["png"],
+            Self::ImportAccounts => &["json"],
             Self::SelectGameDir => &[],
         }
     }

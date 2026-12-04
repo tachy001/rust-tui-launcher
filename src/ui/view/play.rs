@@ -36,7 +36,7 @@ pub(super) fn setting_hint(raw: &str) -> Option<String> {
 }
 
 pub(super) fn is_bool_setting(index: usize) -> bool {
-    matches!(index, 4 | 12 | 13 | 18 | 19 | 21)
+    matches!(index, 4 | 12 | 13 | 18 | 19 | 21 | 29)
 }
 
 pub(super) fn format_setting_row(
@@ -1050,7 +1050,7 @@ fn draw_wb_packs(f: &mut Frame, app: &App, area: Rect, focused: bool) {
                 bold(INFO),
             ),
             Some(Line::styled(
-                tr("S 切换资源/光影 · A 导入 · B 搜索 · Z 备份"),
+                tr("S 切换资源/光影/原理图 · A 导入 · B 搜索 · Z 备份"),
                 fg(ACCENT),
             )),
         );
@@ -1252,7 +1252,7 @@ fn draw_wb_worlds(f: &mut Frame, app: &App, area: Rect, focused: bool) {
             fg(SUBTEXT),
         ),
         Some(Line::styled(
-            tr("Space 直连 · D 数据包 · Enter 备份 · A 导入"),
+            tr("Space 直连 · I 详情/种子 · D 数据包 · Enter 备份 · A 导入"),
             fg(ACCENT),
         )),
     );

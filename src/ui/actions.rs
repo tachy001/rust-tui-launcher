@@ -42,6 +42,7 @@ impl App {
         let control = self.control.clone();
         let source = self.config.download_source.clone();
         let language = self.config.language.clone();
+        crate::download::set_global_proxy(&self.config.proxy_url);
         crate::download::GLOBAL_SPEED_LIMIT_BPS.store(
             self.config.download_speed_limit_kbps.saturating_mul(1024),
             std::sync::atomic::Ordering::Relaxed,
@@ -304,10 +305,9 @@ impl App {
                 Ok(dir) => self.log(tformat!("已打开实例目录：{}", dir.display())),
                 Err(e) => self.log(format!("{e:#}")),
             },
-            11 => match crate::instances::open_instance_subdir(&self.config, &id, "screenshots") {
-                Ok(dir) => self.log(tformat!("已打开截图目录：{}", dir.display())),
-                Err(e) => self.log(format!("{e:#}")),
-            },
+            11 => {
+                self.open_screenshot_gallery(&id);
+            }
             12 => {
                 self.editor_instance = Some(id.clone());
                 self.editor = Some(Editor::new(
@@ -372,6 +372,7 @@ impl App {
                 22 => instance.pre_launch_command = Some(value.into()),
                 23 => instance.wrapper_command = Some(value.into()),
                 24 => instance.post_exit_command = Some(value.into()),
+                29 => instance.prefer_discrete_gpu = Some(parse_bool(value)?),
                 _ => bail!("此项为全局设置，请在全局设置页修改"),
             }
             crate::instances::save_settings(&candidate, id)?;
@@ -418,11 +419,14 @@ impl App {
                         value.trim().parse().context("限速必须为整数 KB/s")?;
                 }
                 27 => candidate.mod_zh_prefix = value.trim().into(),
+                28 => candidate.proxy_url = value.trim().into(),
+                29 => candidate.prefer_discrete_gpu = parse_bool(value)?,
                 _ => bail!("无效设置项"),
             }
             candidate.save()?;
         }
         self.config = candidate;
+        crate::download::set_global_proxy(&self.config.proxy_url);
         crate::localization::set(&self.config.language);
         self.refresh_local_instances();
         self.log(tr("设置已保存"));
@@ -440,7 +444,7 @@ impl App {
             return;
         }
         let current = self.setting_value(scope.as_deref(), index);
-        if matches!(index, 4 | 12 | 13 | 18 | 19 | 21) {
+        if matches!(index, 4 | 12 | 13 | 18 | 19 | 21 | 29) {
             let result = parse_bool(&current).and_then(|val| {
                 self.save_setting(scope.as_deref(), index, if val { "false" } else { "true" })
             });
@@ -633,6 +637,19 @@ impl App {
             }
             return;
         }
+        if action == 8 {
+            if self.task.is_none() {
+                if let Some(remote) = self.selected_remote() {
+                    let ver = remote.id;
+                    self.work(WorkKind::Other, move |b| {
+                        crate::mc_news_service::fetch_patch_note_text(&b.client, &ver)
+                    });
+                } else {
+                    self.log(tr("请先获取并选择一个 Minecraft 版本"));
+                }
+            }
+            return;
+        }
         if self.remote.is_empty() {
             self.fetch_catalog();
             return;
@@ -699,10 +716,7 @@ impl App {
             }
             5 => {
                 self.pending_ygg = None;
-                self.editor = Some(Editor::new(
-                    EditKind::YggServer,
-                    "https://littleskin.cn/api/yggdrasil",
-                ));
+                self.ygg_server_picker = Some(0);
             }
             6 => {
                 let target_acc = self
@@ -734,6 +748,23 @@ impl App {
                 self.editor = Some(Editor::new(EditKind::CurseKey, String::new()));
             }
             8 => {
+                let mut picker = super::file_picker::FilePickerModal::open(
+                    super::file_picker::FilePickPurpose::ImportAccounts,
+                    &self.config.game_dir,
+                );
+                for (label, dir) in crate::account_import_service::discover_external_account_files()
+                {
+                    let leaked: &'static str = match label.as_str() {
+                        "PrismLauncher" => "PrismLauncher",
+                        "MultiMC" => "MultiMC",
+                        "HMCL" => "HMCL",
+                        _ => "外部启动器",
+                    };
+                    picker.bookmarks.push((leaked, dir));
+                }
+                self.file_picker = Some(picker);
+            }
+            9 => {
                 if let Some(account) = self.accounts.entries.get(self.account_sel) {
                     self.confirm = Some(ConfirmModal::RemoveAccount {
                         id: account.id.clone(),
@@ -982,6 +1013,7 @@ impl App {
                     let class_id = match kind {
                         crate::content_pack_service::PackKind::ResourcePack => 12,
                         crate::content_pack_service::PackKind::ShaderPack => 6552,
+                        crate::content_pack_service::PackKind::Schematic => 12,
                     };
                     crate::curseforge_search_service::search_projects(
                         &b,
@@ -1116,6 +1148,45 @@ impl App {
                 result,
             });
             Ok(tformat!("找到 {total} 个整合包项目", total = total))
+        });
+    }
+
+    pub(super) fn open_screenshot_gallery(&mut self, id: &str) {
+        match crate::screenshot_service::list_screenshots(&self.config, id) {
+            Ok(entries) => {
+                let preview_lines = entries
+                    .first()
+                    .and_then(|e| {
+                        crate::screenshot_service::render_screenshot_preview(&e.path, 46, 18).ok()
+                    })
+                    .unwrap_or_default();
+                self.screenshot_gallery = Some(super::state::ScreenshotGalleryModal {
+                    instance: id.to_owned(),
+                    entries,
+                    selected: 0,
+                    preview_lines,
+                });
+            }
+            Err(e) => self.log(format!("{e:#}")),
+        }
+    }
+
+    pub(super) fn refresh_screenshot_preview(gallery: &mut super::state::ScreenshotGalleryModal) {
+        gallery.preview_lines = gallery
+            .entries
+            .get(gallery.selected)
+            .and_then(|e| {
+                crate::screenshot_service::render_screenshot_preview(&e.path, 46, 18).ok()
+            })
+            .unwrap_or_default();
+    }
+
+    pub(super) fn run_mirror_ping(&mut self) {
+        self.work(WorkKind::Other, |b| {
+            let results = crate::mirror_ping_service::ping_all(&b.control)?;
+            let rec = crate::mirror_ping_service::recommended_source(&results);
+            let _ = b.tx.send(Message::MirrorPingResults(results));
+            Ok(tformat!("下载源测速完成，推荐：{rec}", rec = rec))
         });
     }
 
@@ -1706,6 +1777,7 @@ pub(super) enum PaletteAction {
     DeviceLogin,
     OpenLanguagePicker,
     OpenDownloadSourcePicker,
+    PingMirrors,
     OpenGameDirPicker,
     ToggleHiddenInstances,
     LaunchInstance(String),
@@ -1747,6 +1819,7 @@ impl App {
             tr("切换下载源 (Auto / BMCLAPI / 官方源)").into(),
             PaletteAction::OpenDownloadSourcePicker,
         ));
+        items.push((tr("下载源延迟测速对比").into(), PaletteAction::PingMirrors));
         items.push((
             tr("切换或添加 .minecraft 游戏目录").into(),
             PaletteAction::OpenGameDirPicker,
@@ -1798,6 +1871,7 @@ impl App {
                 self.focus = PaneFocus::Right;
                 self.edit_or_toggle_setting(None, 11, false);
             }
+            PaletteAction::PingMirrors => self.run_mirror_ping(),
             PaletteAction::OpenGameDirPicker => {
                 self.switch_page(PrimaryPage::Settings);
                 self.settings_cat = 3;

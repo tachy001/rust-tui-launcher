@@ -28,6 +28,7 @@ const API: &str = "https://api.modrinth.com/v2";
 pub enum PackKind {
     ResourcePack,
     ShaderPack,
+    Schematic,
 }
 
 impl PackKind {
@@ -35,6 +36,7 @@ impl PackKind {
         match self {
             Self::ResourcePack => "resourcepacks",
             Self::ShaderPack => "shaderpacks",
+            Self::Schematic => "schematics",
         }
     }
 
@@ -42,6 +44,7 @@ impl PackKind {
         match self {
             Self::ResourcePack => "resourcepack",
             Self::ShaderPack => "shader",
+            Self::Schematic => "mod",
         }
     }
 
@@ -49,6 +52,7 @@ impl PackKind {
         match self {
             Self::ResourcePack => "资源包",
             Self::ShaderPack => "光影包",
+            Self::Schematic => "原理图",
         }
     }
 
@@ -56,8 +60,21 @@ impl PackKind {
         match self {
             Self::ResourcePack => "tui-mc-removed-resourcepacks",
             Self::ShaderPack => "tui-mc-removed-shaderpacks",
+            Self::Schematic => "tui-mc-removed-schematics",
         }
     }
+}
+
+fn is_schematic_filename(lower: &str) -> (bool, bool) {
+    for ext in [".litematic", ".schem", ".schematic", ".nbt"] {
+        if lower.ends_with(ext) {
+            return (true, true);
+        }
+        if lower.ends_with(&format!("{ext}.disabled")) {
+            return (true, false);
+        }
+    }
+    (false, false)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -266,7 +283,23 @@ pub fn list(config: &Config, id: &str, kind: PackKind) -> Result<Vec<ContentPack
         let ft = entry.file_type()?;
         let filename = entry.file_name().to_string_lossy().to_string();
         let lower = filename.to_ascii_lowercase();
-        if ft.is_file() && (lower.ends_with(".zip") || lower.ends_with(".zip.disabled")) {
+        if ft.is_file() && kind == PackKind::Schematic {
+            let (matched, enabled) = is_schematic_filename(&lower);
+            if matched {
+                entries.push(ContentPackEntry {
+                    display_name: filename
+                        .strip_suffix(".disabled")
+                        .unwrap_or(&filename)
+                        .to_owned(),
+                    enabled,
+                    is_directory: false,
+                    size: entry.metadata()?.len(),
+                    pack_format: None,
+                    description: "建筑蓝图 / Schematic".into(),
+                    filename,
+                });
+            }
+        } else if ft.is_file() && (lower.ends_with(".zip") || lower.ends_with(".zip.disabled")) {
             let (pack_format, description) = read_zip_mcmeta(&path);
             entries.push(ContentPackEntry {
                 display_name: clean_display_name(&filename),
@@ -342,11 +375,18 @@ pub fn import(
         .to_string_lossy()
         .to_string();
     let lower = filename.to_ascii_lowercase();
-    if !lower.ends_with(".zip") && !lower.ends_with(".zip.disabled") {
+    if kind == PackKind::Schematic {
+        let (matched, _) = is_schematic_filename(&lower);
+        if !matched {
+            bail!("原理图仅支持 .litematic / .schem / .schematic / .nbt 文件");
+        }
+    } else if !lower.ends_with(".zip") && !lower.ends_with(".zip.disabled") {
         bail!("{}仅支持 .zip 或 .zip.disabled 文件", kind.label());
     }
     valid_id(&filename)?;
-    verify_zip_archive(source, control)?;
+    if kind != PackKind::Schematic {
+        verify_zip_archive(source, control)?;
+    }
     let dir = directory(config, id, kind)?;
     let counterpart = counterpart_name(&filename);
     if has_case_insensitive_collision(&dir, &filename, None)?

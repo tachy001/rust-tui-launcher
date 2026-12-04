@@ -277,6 +277,13 @@ pub(super) struct CrashReportModal {
     pub scroll: u16,
 }
 
+pub(super) struct ScreenshotGalleryModal {
+    pub instance: String,
+    pub entries: Vec<crate::screenshot_service::ScreenshotEntry>,
+    pub selected: usize,
+    pub preview_lines: Vec<ratatui::text::Line<'static>>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ModStatusFilter {
     All,
@@ -370,8 +377,8 @@ pub(super) const OVERVIEW_ACTIONS: [(&str, &str, &str); 15] = [
     ),
     (
         "▣",
-        "打开截图目录",
-        "快速打开当前实例的 screenshots 截图文件夹",
+        "截图画廊与预览",
+        "在终端真彩色预览实例截图，支持打开或安全移出",
     ),
     (
         "↓",
@@ -390,7 +397,7 @@ pub(super) const OVERVIEW_ACTIONS: [(&str, &str, &str); 15] = [
     ),
 ];
 
-pub(super) const DOWNLOAD_ACTIONS: [(&str, &str, &str); 8] = [
+pub(super) const DOWNLOAD_ACTIONS: [(&str, &str, &str); 9] = [
     (
         "↓",
         "安装纯净原版",
@@ -416,16 +423,21 @@ pub(super) const DOWNLOAD_ACTIONS: [(&str, &str, &str); 8] = [
     (
         "+",
         "导入整合包",
-        "I · 从本地导入 .mrpack 或 CurseForge .zip",
+        "I · 从本地导入 .mrpack、CurseForge 或 MultiMC/Prism .zip",
     ),
     (
         "⊕",
         "在线搜索整合包",
         "B · 搜索 Modrinth 热门整合包并一键创建新实例",
     ),
+    (
+        "≡",
+        "查看版本更新日志",
+        "P · 阅读所选 Minecraft 版本的官方更新内容 (Patch Notes)",
+    ),
 ];
 
-pub(super) const ACCOUNT_ACTIONS: [(&str, &str, &str); 9] = [
+pub(super) const ACCOUNT_ACTIONS: [(&str, &str, &str); 10] = [
     (
         "●",
         "切换为当前账户",
@@ -462,6 +474,11 @@ pub(super) const ACCOUNT_ACTIONS: [(&str, &str, &str); 9] = [
         "CurseForge 密钥",
         "Shift+K · 将个人 API 密钥存入系统安全凭据库",
     ),
+    (
+        "↓",
+        "导入外部启动器账户",
+        "I · 从 HMCL / Prism / MultiMC 的 accounts.json 迁移角色",
+    ),
     ("×", "移除所选账户", "D · 删除账户记录并清除本机关联令牌"),
 ];
 
@@ -492,15 +509,16 @@ pub(super) const SETTINGS_CATEGORIES: [(&str, &str); 7] = [
 
 pub(super) const SETTING_GROUPS: [&[usize]; 4] = [
     &[19, 2, 20, 4, 25, 21, 8, 9, 13, 14, 17, 15],
-    &[1, 18, 5, 6, 22, 23, 24],
-    &[11, 7, 26, 12, 27],
+    &[1, 18, 29, 5, 6, 22, 23, 24],
+    &[11, 28, 7, 26, 12, 27],
     &[16, 0, 3, 10],
 ];
 
-pub(super) const INSTANCE_SETTING_INDICES: [usize; 17] =
-    [1, 19, 2, 20, 4, 8, 9, 13, 14, 17, 15, 5, 6, 18, 22, 23, 24];
+pub(super) const INSTANCE_SETTING_INDICES: [usize; 18] = [
+    1, 19, 2, 20, 4, 8, 9, 13, 14, 17, 15, 5, 6, 18, 29, 22, 23, 24,
+];
 
-pub(super) const SETTINGS: [&str; 28] = [
+pub(super) const SETTINGS: [&str; 30] = [
     "离线用户名",
     "Java 路径（auto 自动匹配）",
     "最大内存 / MB",
@@ -529,6 +547,8 @@ pub(super) const SETTINGS: [&str; 28] = [
     "隔离策略（follow 跟随开关 / smart 仅Mod与快照 / all 全部 / off 关闭）",
     "下载限速 / KB/s（0 不限速）",
     "下载 Mod 译名前缀（auto 中文界面开启 / true / false）",
+    "HTTP/HTTPS 代理（如 http://127.0.0.1:7890，留空直连）",
+    "优先使用独立显卡（true / false）",
 ];
 
 pub(super) fn move_cursor(cursor: &mut usize, count: usize, code: KeyCode) -> bool {

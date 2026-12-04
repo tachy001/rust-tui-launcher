@@ -81,13 +81,31 @@ fn read_index(archive: &mut zip::ZipArchive<fs::File>) -> Result<Pack> {
         }
         return crate::curseforge::normalize(serde_json::from_reader(entry)?);
     }
-    if archive.file_names().any(|name| name == "mmc-pack.json") {
-        let entry = archive.by_name("mmc-pack.json")?;
-        let val: serde_json::Value = serde_json::from_reader(entry)?;
+    let mmc_path = if archive.file_names().any(|name| name == "mmc-pack.json") {
+        Some(String::new())
+    } else {
+        archive.file_names().find_map(|name| {
+            if name.ends_with("/mmc-pack.json") && name.matches('/').count() == 1 {
+                name.rfind('/').map(|pos| name[..=pos].to_owned())
+            } else {
+                None
+            }
+        })
+    };
+    if let Some(base_prefix) = mmc_path {
+        let manifest_name = format!("{base_prefix}mmc-pack.json");
+        let val: serde_json::Value = serde_json::from_reader(archive.by_name(&manifest_name)?)?;
         let mut deps = BTreeMap::new();
         for comp in val["components"].as_array().into_iter().flatten() {
             let uid = comp["uid"].as_str().unwrap_or_default();
-            let ver = comp["version"].as_str().unwrap_or_default();
+            let ver = comp["version"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .or_else(|| comp["cachedVersion"].as_str().filter(|s| !s.is_empty()))
+                .unwrap_or_default();
+            if ver.is_empty() {
+                continue;
+            }
             match uid {
                 "net.minecraft" => {
                     deps.insert("minecraft".into(), ver.into());
@@ -110,14 +128,45 @@ fn read_index(archive: &mut zip::ZipArchive<fs::File>) -> Result<Pack> {
         if !deps.contains_key("minecraft") {
             bail!("MultiMC 整合包缺少 net.minecraft 组件");
         }
+        let mut pack_name = base_prefix.trim_end_matches('/').to_owned();
+        let cfg_name = format!("{base_prefix}instance.cfg");
+        if let Ok(cfg_entry) = archive.by_name(&cfg_name) {
+            use std::io::Read;
+            let mut cfg_text = String::new();
+            let _ = cfg_entry.take(256 * 1024).read_to_string(&mut cfg_text);
+            for line in cfg_text.lines() {
+                let trimmed = line.trim();
+                if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with('[') {
+                    continue;
+                }
+                if let Some((k, v)) = trimmed.split_once('=') {
+                    if k.trim() == "name" && !v.trim().is_empty() {
+                        pack_name = v.trim().to_owned();
+                        break;
+                    }
+                }
+            }
+        }
+        if pack_name.is_empty() {
+            pack_name = "MultiMC Pack".into();
+        }
+        let dot_mc = format!("{base_prefix}.minecraft/");
+        let plain_mc = format!("{base_prefix}minecraft/");
+        let override_root = if archive.file_names().any(|n| n.starts_with(&plain_mc))
+            && !archive.file_names().any(|n| n.starts_with(&dot_mc))
+        {
+            plain_mc.trim_end_matches('/').to_owned()
+        } else {
+            dot_mc.trim_end_matches('/').to_owned()
+        };
         return Ok(Pack {
             format_version: 1,
             game: "minecraft".into(),
-            name: "MultiMC Pack".into(),
+            name: pack_name,
             dependencies: deps,
             files: vec![],
             source_format: "multimc".into(),
-            override_root: ".minecraft".into(),
+            override_root,
             curse_files: vec![],
         });
     }
@@ -163,10 +212,18 @@ fn read_index(archive: &mut zip::ZipArchive<fs::File>) -> Result<Pack> {
 pub fn inspect(path: &Path) -> Result<PackSummary> {
     let mut archive = zip::ZipArchive::new(fs::File::open(path)?)?;
     let pack = read_index(&mut archive)?;
+    let mut files = pack.files.len() + pack.curse_files.len();
+    if files == 0 {
+        let prefix = format!("{}/", pack.override_root.trim_end_matches('/'));
+        files = archive
+            .file_names()
+            .filter(|name| !name.ends_with('/') && name.starts_with(&prefix))
+            .count();
+    }
     Ok(PackSummary {
         name: pack.name,
         minecraft: pack.dependencies["minecraft"].clone(),
-        files: pack.files.len() + pack.curse_files.len(),
+        files,
         format: pack.source_format,
     })
 }
@@ -244,6 +301,7 @@ impl ExportOptions {
             || norm.starts_with("kubejs/")
             || norm.starts_with("patchouli_books/")
             || norm.starts_with("fancymenu/")
+            || norm.starts_with("schematics/")
         {
             return self.include_scripts_and_datapacks;
         }
@@ -771,5 +829,41 @@ mod tests {
         for name in ["My Modpack!", "中文整合包", "../../oops", ""] {
             valid_id(&generated_id(name)).unwrap();
         }
+    }
+
+    #[test]
+    fn inspects_nested_prism_multimc_pack_with_cached_version_and_instance_cfg() {
+        use std::io::Write;
+        let temp = crate::test_support::Workspace::new();
+        let source = temp.path.join("prism-pack.zip");
+        let mut archive = zip::ZipWriter::new(fs::File::create(&source).unwrap());
+        let options = zip::write::SimpleFileOptions::default();
+        let mmc_pack = json!({
+            "formatVersion": 1,
+            "components": [
+                { "uid": "net.minecraft", "cachedVersion": "1.21.1" },
+                { "uid": "net.fabricmc.fabric-loader", "version": "0.16.9" }
+            ]
+        })
+        .to_string();
+        for (name, bytes) in [
+            ("MyPrismPack/mmc-pack.json", mmc_pack.into_bytes()),
+            (
+                "MyPrismPack/instance.cfg",
+                b"InstanceType=OneSix\nname=Prism Survival\n".to_vec(),
+            ),
+            ("MyPrismPack/minecraft/mods/sodium.jar", b"mod".to_vec()),
+            ("MyPrismPack/minecraft/options.txt", b"fov:0.5\n".to_vec()),
+        ] {
+            archive.start_file(name, options).unwrap();
+            archive.write_all(&bytes).unwrap();
+        }
+        archive.finish().unwrap();
+
+        let summary = inspect(&source).unwrap();
+        assert_eq!(summary.name, "Prism Survival");
+        assert_eq!(summary.minecraft, "1.21.1");
+        assert_eq!(summary.format, "multimc");
+        assert_eq!(summary.files, 2);
     }
 }

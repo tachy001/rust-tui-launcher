@@ -80,6 +80,115 @@ pub(super) fn draw_modals(f: &mut Frame, app: &App, area: Rect) {
         return;
     }
 
+    if let Some(gallery) = &app.screenshot_gallery {
+        let inner = render_modal(
+            f,
+            area,
+            (94, 24),
+            tformat!(
+                "截图画廊与真彩色预览 · {} ({})",
+                gallery.instance,
+                gallery.entries.len()
+            ),
+            INFO,
+            Some(modal_footer(&[
+                ("↑↓", tr("切换")),
+                ("Enter/O", tr("系统打开")),
+                ("G", tr("打开目录")),
+                ("Del", tr("移出")),
+                ("Esc", tr("关闭")),
+            ])),
+        );
+        if gallery.entries.is_empty() {
+            f.render_widget(
+                Paragraph::new(vec![
+                    Line::raw(""),
+                    Line::styled(
+                        format!(" {}", tr("当前实例还没有任何截图 (.png)。")),
+                        fg(MUTED),
+                    ),
+                ]),
+                inner,
+            );
+            return;
+        }
+        let [left_r, right_r] =
+            Layout::horizontal([Constraint::Length(38), Constraint::Min(20)]).areas(inner);
+        let lw = left_r.width.saturating_sub(3) as usize;
+        let items: Vec<ListItem> = gallery
+            .entries
+            .iter()
+            .map(|e| {
+                let dim = e
+                    .dimensions
+                    .map(|(w, h)| format!("{w}x{h}"))
+                    .unwrap_or_else(|| "-".into());
+                ListItem::new(vec![
+                    Line::styled(clip_str(&e.filename, lw), bold(TEXT)),
+                    Line::styled(
+                        format!("  {dim} · {}", crate::worlds::format_bytes(e.size)),
+                        fg(MUTED),
+                    ),
+                ])
+            })
+            .collect();
+        let count = items.len();
+        let mut state = ListState::default().with_selected(Some(gallery.selected.min(count - 1)));
+        f.render_stateful_widget(
+            List::new(items)
+                .highlight_style(row_highlight(true))
+                .highlight_symbol("▍ "),
+            left_r,
+            &mut state,
+        );
+        app.hits.borrow_mut().push((
+            left_r,
+            HitTarget::ModalItem {
+                offset: state.offset(),
+                count,
+            },
+        ));
+        let preview_block = Block::default()
+            .borders(Borders::LEFT)
+            .border_style(fg(DIM));
+        let preview_in = preview_block.inner(right_r);
+        f.render_widget(preview_block, right_r);
+        if !gallery.preview_lines.is_empty() {
+            f.render_widget(Paragraph::new(gallery.preview_lines.clone()), preview_in);
+        } else {
+            f.render_widget(
+                Paragraph::new(Line::styled(tr("无法解码此 PNG 截图"), fg(WARN))),
+                preview_in,
+            );
+        }
+        return;
+    }
+
+    if let Some((world_name, nbt)) = &app.world_info_modal {
+        let inner = render_modal(
+            f,
+            area,
+            (72, 18),
+            tformat!(
+                "存档 level.dat 详情 · {world_name}",
+                world_name = world_name
+            ),
+            INFO,
+            Some(modal_footer(&[
+                ("Y", tr("复制种子")),
+                ("D", tr("数据包")),
+                ("Esc", tr("关闭")),
+            ])),
+        );
+        let lines: Vec<Line<'static>> = nbt
+            .format_details(world_name)
+            .lines()
+            .map(|l| Line::styled(l.to_owned(), fg(TEXT)))
+            .collect();
+        f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
+        return;
+    }
+
     if let Some((candidates, sel)) = &app.options_sync_picker {
         let inner = render_modal(
             f,
@@ -164,6 +273,70 @@ pub(super) fn draw_modals(f: &mut Frame, app: &App, area: Rect) {
             area,
             (74, 16),
             &[("Esc", tr("关闭"), ModalAction::CloseModal)],
+        );
+    }
+
+    if let Some(selected) = app.ygg_server_picker {
+        let presets = crate::yggdrasil_service::PRESET_AUTH_SERVERS;
+        let inner = render_modal(
+            f,
+            area,
+            (78, 16),
+            tr("选择外置登录服务器 (Authlib-Injector)"),
+            INFO,
+            Some(modal_footer(&[
+                ("↑↓", tr("选择")),
+                ("Enter", tr("连接")),
+                ("Esc", tr("取消")),
+            ])),
+        );
+        let w = inner.width.saturating_sub(3) as usize;
+        let mut items: Vec<ListItem> = presets
+            .iter()
+            .map(|p| {
+                ListItem::new(vec![
+                    Line::from(vec![
+                        Span::styled(format!("◈ {}  ", p.name), bold(ACCENT)),
+                        Span::styled(clip_str(p.url, w.saturating_sub(18)), fg(SUBTEXT)),
+                    ]),
+                    Line::styled(
+                        format!("  {}", clip_str(p.description, w.saturating_sub(2))),
+                        fg(MUTED),
+                    ),
+                ])
+            })
+            .collect();
+        items.push(ListItem::new(vec![
+            Line::styled(
+                format!("✎ {}", tr("自定义 Yggdrasil 服务器地址…")),
+                bold(WARN),
+            ),
+            Line::styled(
+                format!("  {}", tr("手动输入皮肤站根地址或 API 地址")),
+                fg(MUTED),
+            ),
+        ]));
+        let count = items.len();
+        let mut state = ListState::default().with_selected(Some(selected.min(count - 1)));
+        f.render_stateful_widget(
+            List::new(items)
+                .highlight_style(row_highlight(true))
+                .highlight_symbol("▍ "),
+            inner,
+            &mut state,
+        );
+        app.hits.borrow_mut().push((
+            inner,
+            HitTarget::ModalItem {
+                offset: state.offset(),
+                count,
+            },
+        ));
+        register_modal_footer_hits(
+            app,
+            area,
+            (78, 16),
+            &[("Esc", tr("取消"), ModalAction::CloseModal)],
         );
     }
 
@@ -294,6 +467,7 @@ pub(super) fn draw_modals(f: &mut Frame, app: &App, area: Rect) {
             Some(modal_footer(&[
                 ("↑↓", tr("选择")),
                 ("Enter", tr("应用")),
+                ("T", tr("测速对比")),
                 ("Esc", tr("取消")),
             ])),
         );
@@ -542,6 +716,7 @@ pub(super) fn draw_modals(f: &mut Frame, app: &App, area: Rect) {
             Some(modal_footer(&[
                 ("↑↓", tr("选择")),
                 ("Enter", tr("应用")),
+                ("T", tr("测速对比")),
                 ("Esc", tr("取消")),
             ])),
         );
@@ -824,6 +999,71 @@ pub(super) fn draw_modals(f: &mut Frame, app: &App, area: Rect) {
         );
     }
 
+    if let Some((results, sel)) = &app.mirror_ping_modal {
+        let rec = crate::mirror_ping_service::recommended_source(results);
+        let inner = render_modal(
+            f,
+            area,
+            (84, 16),
+            tformat!("下载源延迟测速（推荐：{rec}）", rec = rec),
+            INFO,
+            Some(modal_footer(&[
+                ("↑↓", tr("选择")),
+                ("Enter", tr("应用推荐/所选源")),
+                ("R", tr("重测")),
+                ("Esc", tr("关闭")),
+            ])),
+        );
+        let w = inner.width.saturating_sub(3) as usize;
+        let items: Vec<ListItem> = results
+            .iter()
+            .map(|r| {
+                let (badge, color) = match (r.latency_ms, &r.error) {
+                    (Some(ms), _) if ms < 200 => (format!("✓ {:>4} ms", ms), ACCENT),
+                    (Some(ms), _) if ms < 600 => (format!("● {:>4} ms", ms), WARN),
+                    (Some(ms), _) => (format!("● {:>4} ms", ms), DANGER),
+                    (None, Some(err)) => (format!("× {}", clip_str(err, 22)), DANGER),
+                    (None, None) => ("× 不可用".into(), DANGER),
+                };
+                let left = pad_right(r.name, 22);
+                let gap = w.saturating_sub(display_width(&left) + display_width(&badge));
+                ListItem::new(vec![
+                    Line::from(vec![
+                        Span::styled(left, bold(TEXT)),
+                        Span::raw(" ".repeat(gap)),
+                        Span::styled(badge, bold(color)),
+                    ]),
+                    Line::styled(
+                        format!("  {}", clip_str(r.url, w.saturating_sub(2))),
+                        fg(MUTED),
+                    ),
+                ])
+            })
+            .collect();
+        let count = items.len();
+        let mut state = ListState::default().with_selected((count > 0).then_some(*sel));
+        f.render_stateful_widget(
+            List::new(items)
+                .highlight_style(row_highlight(true))
+                .highlight_symbol("▍ "),
+            inner,
+            &mut state,
+        );
+        app.hits.borrow_mut().push((
+            inner,
+            HitTarget::ModalItem {
+                offset: state.offset(),
+                count,
+            },
+        ));
+        register_modal_footer_hits(
+            app,
+            area,
+            (84, 16),
+            &[("Esc", tr("关闭"), ModalAction::CloseModal)],
+        );
+    }
+
     if let Some(selected) = app.download_source_picker {
         let inner = render_modal(
             f,
@@ -834,6 +1074,7 @@ pub(super) fn draw_modals(f: &mut Frame, app: &App, area: Rect) {
             Some(modal_footer(&[
                 ("↑↓", tr("选择")),
                 ("Enter", tr("应用")),
+                ("T", tr("测速对比")),
                 ("Esc", tr("取消")),
             ])),
         );

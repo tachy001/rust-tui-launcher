@@ -71,14 +71,18 @@ impl AccountIndexStore for FileAccountIndex {
         use sha1::{Digest, Sha1};
         let name = format!("{:x}.lock", Sha1::digest(id.as_bytes()));
         Ok(Box::new(
-            AccountIndexLock::acquire(&Path::new(".tui-mc/account-refresh-locks").join(name))
-                .context("该账户已有刷新请求，请稍后重试")?,
+            AccountIndexLock::acquire(
+                &crate::paths::data_dir()
+                    .join("account-refresh-locks")
+                    .join(name),
+            )
+            .context("该账户已有刷新请求，请稍后重试")?,
         ))
     }
     fn lock(&self) -> Result<Box<dyn AccountMutationLease + '_>> {
-        Ok(Box::new(AccountIndexLock::acquire(Path::new(
-            ".tui-mc/accounts.lock",
-        ))?))
+        Ok(Box::new(AccountIndexLock::acquire(
+            &crate::paths::data_dir().join("accounts.lock"),
+        )?))
     }
     fn load(&self) -> Result<Accounts> {
         Accounts::load()

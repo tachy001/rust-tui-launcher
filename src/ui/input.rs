@@ -56,6 +56,87 @@ impl App {
             return false;
         }
 
+        if let Some(mut gallery) = self.screenshot_gallery.take() {
+            let count = gallery.entries.len();
+            match key.code {
+                KeyCode::Esc | KeyCode::Char('q') => {}
+                KeyCode::Up | KeyCode::Char('k') if count > 0 => {
+                    gallery.selected = (gallery.selected + count - 1) % count;
+                    Self::refresh_screenshot_preview(&mut gallery);
+                    self.screenshot_gallery = Some(gallery);
+                }
+                KeyCode::Down | KeyCode::Char('j') if count > 0 => {
+                    gallery.selected = (gallery.selected + 1) % count;
+                    Self::refresh_screenshot_preview(&mut gallery);
+                    self.screenshot_gallery = Some(gallery);
+                }
+                KeyCode::Enter | KeyCode::Char('o') if count > 0 => {
+                    if let Some(entry) = gallery.entries.get(gallery.selected) {
+                        if let Err(e) = crate::screenshot_service::open_file_in_os(&entry.path) {
+                            self.log(format!("{e:#}"));
+                        }
+                    }
+                    self.screenshot_gallery = Some(gallery);
+                }
+                KeyCode::Char('g') => {
+                    if let Err(e) = crate::instances::open_instance_subdir(
+                        &self.config,
+                        &gallery.instance,
+                        "screenshots",
+                    ) {
+                        self.log(format!("{e:#}"));
+                    }
+                    self.screenshot_gallery = Some(gallery);
+                }
+                KeyCode::Delete | KeyCode::Char('x') if count > 0 => {
+                    let filename = gallery.entries[gallery.selected].filename.clone();
+                    let inst = gallery.instance.clone();
+                    match crate::screenshot_service::remove_screenshot(
+                        &self.config,
+                        &inst,
+                        &filename,
+                    ) {
+                        Ok(backup) => {
+                            self.log(tformat!("已移出截图，备份：{}", backup.display()));
+                            self.open_screenshot_gallery(&inst);
+                        }
+                        Err(e) => {
+                            self.log(format!("{e:#}"));
+                            self.screenshot_gallery = Some(gallery);
+                        }
+                    }
+                }
+                _ => self.screenshot_gallery = Some(gallery),
+            }
+            return false;
+        }
+
+        if let Some((world_name, nbt)) = self.world_info_modal.take() {
+            match key.code {
+                KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q') => {}
+                KeyCode::Char('y') => {
+                    let text = nbt
+                        .seed
+                        .map(|s| s.to_string())
+                        .unwrap_or_else(|| nbt.format_details(&world_name));
+                    let _ = crate::clipboard_service::copy_text(&text);
+                    self.log(tformat!("已复制世界种子到剪贴板：{text}", text = text));
+                    self.world_info_modal = Some((world_name, nbt));
+                }
+                KeyCode::Char('d') => {
+                    if let Some(id) = self.active_instance() {
+                        if let Ok(dps) =
+                            crate::worlds::list_datapacks(&self.config, &id, &world_name)
+                        {
+                            self.world_datapacks = Some((world_name, dps, 0));
+                        }
+                    }
+                }
+                _ => self.world_info_modal = Some((world_name, nbt)),
+            }
+            return false;
+        }
+
         if let Some(mut picker) = self.file_picker.take() {
             let visible_len = picker.visible_entries().len();
             match key.code {
@@ -156,7 +237,8 @@ impl App {
                                         self.sync_managed_data();
                                     }
                                 }
-                                super::file_picker::FilePickPurpose::ImportContentPack => {
+                                super::file_picker::FilePickPurpose::ImportContentPack
+                                | super::file_picker::FilePickPurpose::ImportSchematic => {
                                     if let Some(id) = self.active_instance() {
                                         let res = content_pack_service::import(
                                             &self.config,
@@ -220,6 +302,25 @@ impl App {
                                             self.world_datapacks = Some((world, dps, 0));
                                         }
                                         self.sync_managed_data();
+                                    }
+                                }
+                                super::file_picker::FilePickPurpose::ImportAccounts => {
+                                    let res =
+                                        crate::account_import_service::import_accounts_from_file(
+                                            &path,
+                                        );
+                                    match res {
+                                        Ok(summary) => {
+                                            if let Ok(accs) = crate::accounts::Accounts::load() {
+                                                self.accounts = accs;
+                                            }
+                                            self.task_result = Some((
+                                                tr("账户导入结果").into(),
+                                                summary.format_report(),
+                                            ));
+                                            self.result_scroll = 0;
+                                        }
+                                        Err(err) => self.log(format!("{err:#}")),
                                     }
                                 }
                                 super::file_picker::FilePickPurpose::SelectGameDir => {}
@@ -305,6 +406,31 @@ impl App {
                     }
                 }
                 _ => self.lan_worlds_modal = Some((worlds, sel)),
+            }
+            return false;
+        }
+
+        if let Some(selected) = self.ygg_server_picker {
+            let presets = crate::yggdrasil_service::PRESET_AUTH_SERVERS;
+            let count = presets.len() + 1;
+            match key.code {
+                KeyCode::Esc | KeyCode::Char('q') => self.ygg_server_picker = None,
+                KeyCode::Up | KeyCode::Char('k') => {
+                    self.ygg_server_picker = Some((selected + count - 1) % count);
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    self.ygg_server_picker = Some((selected + 1) % count);
+                }
+                KeyCode::Enter | KeyCode::Char(' ') => {
+                    self.ygg_server_picker = None;
+                    if let Some(preset) = presets.get(selected) {
+                        self.pending_ygg = Some((preset.url.to_owned(), String::new()));
+                        self.editor = Some(Editor::new(EditKind::YggUsername, String::new()));
+                    } else {
+                        self.editor = Some(Editor::new(EditKind::YggServer, "https://"));
+                    }
+                }
+                _ => {}
             }
             return false;
         }
@@ -403,6 +529,34 @@ impl App {
             return false;
         }
 
+        if let Some((results, mut sel)) = self.mirror_ping_modal.take() {
+            let count = results.len();
+            match key.code {
+                KeyCode::Esc | KeyCode::Char('q') => {}
+                KeyCode::Up | KeyCode::Char('k') if count > 0 => {
+                    sel = (sel + count - 1) % count;
+                    self.mirror_ping_modal = Some((results, sel));
+                }
+                KeyCode::Down | KeyCode::Char('j') if count > 0 => {
+                    sel = (sel + 1) % count;
+                    self.mirror_ping_modal = Some((results, sel));
+                }
+                KeyCode::Char('r') if self.task.is_none() => {
+                    self.run_mirror_ping();
+                }
+                KeyCode::Enter if count > 0 => {
+                    let chosen = results[sel.min(count - 1)].source_value.unwrap_or_else(|| {
+                        crate::mirror_ping_service::recommended_source(&results)
+                    });
+                    if let Err(err) = self.save_setting(None, 11, chosen) {
+                        self.log(format!("{err:#}"));
+                    }
+                }
+                _ => self.mirror_ping_modal = Some((results, sel)),
+            }
+            return false;
+        }
+
         if let Some(selected) = self.download_source_picker {
             let count = 4;
             match key.code {
@@ -415,6 +569,10 @@ impl App {
                 KeyCode::Home => self.download_source_picker = Some(0),
                 KeyCode::End => self.download_source_picker = Some(count - 1),
                 KeyCode::Esc | KeyCode::Char('q') => self.download_source_picker = None,
+                KeyCode::Char('t') if self.task.is_none() => {
+                    self.download_source_picker = None;
+                    self.run_mirror_ping();
+                }
                 KeyCode::Enter | KeyCode::Char(' ') => {
                     self.download_source_picker = None;
                     match selected {
@@ -1558,6 +1716,9 @@ impl App {
                                 content_pack_service::PackKind::ShaderPack
                             }
                             content_pack_service::PackKind::ShaderPack => {
+                                content_pack_service::PackKind::Schematic
+                            }
+                            content_pack_service::PackKind::Schematic => {
                                 content_pack_service::PackKind::ResourcePack
                             }
                         };
@@ -1653,16 +1814,28 @@ impl App {
                         }
                     }
                     KeyCode::Char('a') if self.task.is_none() => {
+                        let purpose = if self.pack_kind == content_pack_service::PackKind::Schematic
+                        {
+                            super::file_picker::FilePickPurpose::ImportSchematic
+                        } else {
+                            super::file_picker::FilePickPurpose::ImportContentPack
+                        };
                         self.file_picker = Some(super::file_picker::FilePickerModal::open(
-                            super::file_picker::FilePickPurpose::ImportContentPack,
+                            purpose,
                             &self.config.game_dir,
                         ));
                     }
                     KeyCode::Char('b') | KeyCode::Char('f') if self.task.is_none() => {
-                        self.editor = Some(Editor::new(
-                            EditKind::ContentPackQuery,
-                            self.pack_query.clone(),
-                        ));
+                        if self.pack_kind == content_pack_service::PackKind::Schematic {
+                            self.log(tr(
+                                "原理图请按 A 从本地导入 (.litematic / .schem / .schematic / .nbt)",
+                            ));
+                        } else {
+                            self.editor = Some(Editor::new(
+                                EditKind::ContentPackQuery,
+                                self.pack_query.clone(),
+                            ));
+                        }
                     }
                     KeyCode::Char('n') if self.task.is_none() => {
                         if let Some(res) = &self.pack_search {
@@ -1856,11 +2029,20 @@ impl App {
                             ));
                         }
                     }
-                    KeyCode::Char('i') | KeyCode::Char('a') if self.task.is_none() => {
+                    KeyCode::Char('a') if self.task.is_none() => {
                         self.file_picker = Some(super::file_picker::FilePickerModal::open(
                             super::file_picker::FilePickPurpose::ImportWorldZip,
                             &self.config.game_dir,
                         ));
+                    }
+                    KeyCode::Char('i') if self.task.is_none() => {
+                        if let Some(world) = self.world_list.get(self.world_sel) {
+                            if let Some(nbt) = world.nbt.clone() {
+                                self.world_info_modal = Some((world.name.clone(), nbt));
+                            } else {
+                                self.log(tr("该存档缺少或无法解析 level.dat"));
+                            }
+                        }
                     }
                     KeyCode::Char('d') if self.task.is_none() => {
                         if let (Some(id), Some(world)) = (
@@ -2182,6 +2364,7 @@ impl App {
                 KeyCode::Char('o') | KeyCode::F(7) => self.trigger_download_action(5),
                 KeyCode::Char('i') => self.trigger_download_action(6),
                 KeyCode::Char('b') => self.trigger_download_action(7),
+                KeyCode::Char('p') => self.trigger_download_action(8),
                 _ => {}
             }
         } else {
@@ -2220,7 +2403,8 @@ impl App {
                 KeyCode::Char('y') => self.trigger_account_action(5),
                 KeyCode::Char('s') => self.trigger_account_action(6),
                 KeyCode::Char('K') => self.trigger_account_action(7),
-                KeyCode::Char('d') | KeyCode::Delete => self.trigger_account_action(8),
+                KeyCode::Char('i') => self.trigger_account_action(8),
+                KeyCode::Char('d') | KeyCode::Delete => self.trigger_account_action(9),
                 _ => {}
             }
         } else {
@@ -2241,7 +2425,8 @@ impl App {
                 KeyCode::Char('y') => self.trigger_account_action(5),
                 KeyCode::Char('s') => self.trigger_account_action(6),
                 KeyCode::Char('K') => self.trigger_account_action(7),
-                KeyCode::Char('d') | KeyCode::Delete => self.trigger_account_action(8),
+                KeyCode::Char('i') => self.trigger_account_action(8),
+                KeyCode::Char('d') | KeyCode::Delete => self.trigger_account_action(9),
                 _ => {}
             }
         }
@@ -2386,6 +2571,7 @@ impl App {
     pub(super) fn has_active_modal(&self) -> bool {
         self.language_picker.is_some()
             || self.download_source_picker.is_some()
+            || self.mirror_ping_modal.is_some()
             || self.game_dir_picker.is_some()
             || self.export_wizard.is_some()
             || self.command_palette.is_some()
@@ -2401,8 +2587,11 @@ impl App {
             || self.loader_picker.is_some()
             || self.file_picker.is_some()
             || self.crash_modal.is_some()
+            || self.screenshot_gallery.is_some()
+            || self.world_info_modal.is_some()
             || self.options_sync_picker.is_some()
             || self.lan_worlds_modal.is_some()
+            || self.ygg_server_picker.is_some()
             || self.ygg_profiles_modal.is_some()
     }
 
@@ -2598,6 +2787,12 @@ impl App {
             } else {
                 self.download_source_picker = Some(idx);
             }
+        } else if let Some((_, sel)) = &mut self.mirror_ping_modal {
+            if *sel == idx {
+                let _ = self.key(event::KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+            } else {
+                *sel = idx;
+            }
         } else if let Some(sel) = self.game_dir_picker {
             if sel == idx {
                 let _ = self.key(event::KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
@@ -2645,6 +2840,12 @@ impl App {
                 let _ = self.key(event::KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
             } else {
                 *sel = idx;
+            }
+        } else if let Some(sel) = self.ygg_server_picker {
+            if sel == idx {
+                let _ = self.key(event::KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+            } else {
+                self.ygg_server_picker = Some(idx);
             }
         } else if let Some((_, _, _, _, sel)) = &mut self.ygg_profiles_modal {
             if *sel == idx {

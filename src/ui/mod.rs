@@ -139,6 +139,7 @@ pub(in crate::ui) struct App {
     pub pending_loader_target: Option<(Option<String>, bool)>,
     pub pending_skin_uuid: Option<String>,
     pub pending_ygg: Option<(String, String)>,
+    pub ygg_server_picker: Option<usize>,
     pub ygg_profiles_modal: Option<(
         String,
         String,
@@ -155,10 +156,13 @@ pub(in crate::ui) struct App {
     pub file_picker: Option<file_picker::FilePickerModal>,
     pub running_games: Vec<state::RunningGame>,
     pub crash_modal: Option<state::CrashReportModal>,
+    pub screenshot_gallery: Option<state::ScreenshotGalleryModal>,
+    pub world_info_modal: Option<(String, crate::world_nbt_service::LevelDatSummary)>,
     pub jvm_preset_picker: Option<(usize, Option<String>)>,
     pub command_palette: Option<(Editor, usize)>,
     pub language_picker: Option<usize>,
     pub download_source_picker: Option<usize>,
+    pub mirror_ping_modal: Option<(Vec<crate::mirror_ping_service::MirrorPingResult>, usize)>,
     pub game_dir_picker: Option<usize>,
     pub export_wizard: Option<state::ExportWizardState>,
     pub confirm: Option<ConfirmModal>,
@@ -274,6 +278,7 @@ impl App {
             pending_loader_target: None,
             pending_skin_uuid: None,
             pending_ygg: None,
+            ygg_server_picker: None,
             ygg_profiles_modal: None,
             options_sync_picker: None,
             lan_worlds_modal: None,
@@ -284,10 +289,13 @@ impl App {
             file_picker: None,
             running_games: Vec::new(),
             crash_modal: None,
+            screenshot_gallery: None,
+            world_info_modal: None,
             jvm_preset_picker: None,
             command_palette: None,
             language_picker: None,
             download_source_picker: None,
+            mirror_ping_modal: None,
             game_dir_picker: None,
             export_wizard: None,
             confirm: None,
@@ -693,6 +701,7 @@ impl App {
             22 => s.pre_launch_command.is_some(),
             23 => s.wrapper_command.is_some(),
             24 => s.post_exit_command.is_some(),
+            29 => s.prefer_discrete_gpu.is_some(),
             _ => false,
         }
     }
@@ -734,6 +743,8 @@ impl App {
             25 => c.isolation_mode,
             26 => c.download_speed_limit_kbps.to_string(),
             27 => c.mod_zh_prefix,
+            28 => c.proxy_url,
+            29 => c.prefer_discrete_gpu.to_string(),
             _ => String::new(),
         }
     }
@@ -783,6 +794,10 @@ impl App {
                     } else {
                         self.lan_worlds_modal = Some((worlds, 0));
                     }
+                }
+                Message::MirrorPingResults(results) => {
+                    self.task_handoff = true;
+                    self.mirror_ping_modal = Some((results, 0));
                 }
                 Message::YggProfiles {
                     api_root,
@@ -952,6 +967,7 @@ impl Drop for TerminalGuard {
 }
 
 pub fn run(config: Config) -> Result<()> {
+    crate::download::set_global_proxy(&config.proxy_url);
     crate::localization::set(&config.language);
     enable_raw_mode()?;
     let _guard = TerminalGuard;

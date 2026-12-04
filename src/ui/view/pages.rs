@@ -347,7 +347,7 @@ pub(super) fn draw_accounts(f: &mut Frame, app: &App, area: Rect) {
             .map(|(idx, (icon, title, desc))| {
                 let c = match idx {
                     1 | 2 | 5 => INFO,
-                    8 => DANGER,
+                    9 => DANGER,
                     _ => TEXT,
                 };
                 ListItem::new(vec![

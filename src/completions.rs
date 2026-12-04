@@ -26,9 +26,14 @@ const COMMANDS: &[&str] = &[
     "mods",
     "resourcepacks",
     "shaderpacks",
+    "schematics",
+    "screenshots",
     "account",
     "completions",
     "update-check",
+    "ping-sources",
+    "news",
+    "mcp",
 ];
 
 pub fn generate(shell: &str) -> Result<String> {
